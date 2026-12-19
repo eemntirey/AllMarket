@@ -1,0 +1,33 @@
+/* src/index.css */
+
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800&display=swap');
+
+@import './styles/tokens.css';
+@import './styles/themes.css';
+@import './styles/globals.css';
+@import './styles/aliases.css';
+@import './styles/typography.css';
+@import './styles/layout.css';
+@import './styles/components.css';
+@import './styles/forms.css';
+@import './styles/tables.css';
+@import './styles/responsive.css';
+
+/* ===== App ===== */
+.app {
+  min-height: 100vh;
+}
+
+/* ===== Landing (scoped) ===== */
+.landing-root {
+  font-family: var(--font-body);
+  color: var(--color-onyx);
+  background: var(--color-white);
+  -webkit-font-smoothing: antialiased;
+}
+
+.landing-root *,
+.landing-root *::before,
+.landing-root *::after {
+  box-sizing: border-box;
+}

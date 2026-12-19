@@ -1,0 +1,6 @@
+{
+  "name": "SITE Market / ERP Pro",
+  "description": "Application web de gestion commerciale multi-tenant avec marketplace publique B2B, suivi de commandes et espace entreprise.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
