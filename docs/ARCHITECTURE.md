@@ -169,23 +169,30 @@ concilié.
 
 ## 6. Défauts connus
 
-### Fuite inter-tenants dans `mountCrud` (en attente Phase 4)
+### Fuite inter-tenants — 🟡 corrigée sur `mountCrud`, en attente de commit
 
-`mountCrud` (ex. `server/routes/crud.routes.ts`) lit et écrit les collections
-**sans passer par `filterByTenant`** — alors que ce helper existe et est déjà
-appliqué côté livraisons. Toutes les collections montées par `mountCrud`
-(produits, clients, fournisseurs, ventes, factures, paiements, entrepots, …)
-sont concernées :
+**Corrigé dans l'arbre de travail** : `mountCrud` (`server/routes/crud.routes.ts`)
+passe désormais `filterByTenant` sur la liste, le détail, `PUT`/`PATCH` et
+`DELETE` (l'index est retrouvé par identité de référence dans le tableau réel,
+`filterByTenant` renvoyant une copie). Vérifié : les tests
+`products are scoped…` et `clients are scoped…` passent en local.
 
-- `GET /produits` renvoie les produits de **tous** les tenants ;
-- `GET /produits/:id` livre le détail d'un produit étranger ;
-- `PUT`/`DELETE /:id` permettent de **modifier/supprimer** une ligne d'un autre
-  tenant (le POST, lui, force bien `tenant_id` depuis la session).
+**Attention** : le correctif vit dans un fichier de la Phase 1 **pas encore
+commité**. Le `server.ts` commité sur `main` contient l'ancien `mountCrud`
+sans filtrage — la fuite reste active sur `main` jusqu'à la livraison du
+découpage.
 
-**Suivi** : les tests `products are scoped…` et `clients are scoped…` de
-`server/business.test.ts` sont marqués `todo` — ils tournent à chaque CI et
-publient l'écart sans casser la build. Ils deviennent des gardes actives dès
-que `mountCrud` applique `filterByTenant` (supprimer l'option `todo`).
+**Même classe de défaut, non corrigé (candidat Phase 4)** — lecture seule,
+`state.*` lu sans `filterByTenant` :
 
-**Correctif prévu (Phase 4)** : appliquer `filterByTenant` dans les handlers
-GET/PUT/DELETE de `mountCrud` + vérification de propriété avant écriture.
+| Fichier | Exposition |
+|---|---|
+| `dashboard.routes.ts` | produits, clients, ventes et factures de **tous** les tenants dans les métriques, top-5 et alertes |
+| `ai.routes.ts` | lignes produits/factures complètes des autres tenants dans les réponses `items` |
+| `admin.routes.ts` | vues de stock et agrégats plateforme, sans garde de rôle |
+
+Déjà propres : `stocks.routes.ts`, `delivery.routes.ts`, `crud.routes.ts`.
+
+**Suivi** : les deux tests `…are scoped…` de `server/business.test.ts` sont
+marqués `todo` et tournent à chaque CI. **Dès la livraison de la Phase 1 :
+supprimer les deux options `todo`** pour les transformer en gardes actives.
