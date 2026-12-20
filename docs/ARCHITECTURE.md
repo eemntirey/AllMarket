@@ -161,8 +161,31 @@ services:
 | 2 | Persistance MySQL : auth, repositories, modules | ⬜ à faire |
 | 3 | Paiements réels : webhooks signés, idempotence, conciliation | ⬜ à faire |
 | 4 | Permission source unique + audit `audit_logs` | ⬜ à faire |
-| 5 | Tests d'intégration avec base + CI complète | 🟡 socle fait (base `_test`, CI MySQL, schéma) ; restent les tests métier |
+| 5 | Tests d'intégration avec base + CI complète | 🟡 socle fait (base `_test`, CI MySQL, schéma) + tests métier API (`server/business.test.ts`) ; restent : commande→stock→audit, concurrence sur le dernier stock |
 | 6 | Production : SSL, logs, sauvegardes, secrets | ⬜ à faire |
 
 **Phase 3 dépend de la 2** : un paiement sans base persistante ne peut pas être
 concilié.
+
+## 6. Défauts connus
+
+### Fuite inter-tenants dans `mountCrud` (en attente Phase 4)
+
+`mountCrud` (ex. `server/routes/crud.routes.ts`) lit et écrit les collections
+**sans passer par `filterByTenant`** — alors que ce helper existe et est déjà
+appliqué côté livraisons. Toutes les collections montées par `mountCrud`
+(produits, clients, fournisseurs, ventes, factures, paiements, entrepots, …)
+sont concernées :
+
+- `GET /produits` renvoie les produits de **tous** les tenants ;
+- `GET /produits/:id` livre le détail d'un produit étranger ;
+- `PUT`/`DELETE /:id` permettent de **modifier/supprimer** une ligne d'un autre
+  tenant (le POST, lui, force bien `tenant_id` depuis la session).
+
+**Suivi** : les tests `products are scoped…` et `clients are scoped…` de
+`server/business.test.ts` sont marqués `todo` — ils tournent à chaque CI et
+publient l'écart sans casser la build. Ils deviennent des gardes actives dès
+que `mountCrud` applique `filterByTenant` (supprimer l'option `todo`).
+
+**Correctif prévu (Phase 4)** : appliquer `filterByTenant` dans les handlers
+GET/PUT/DELETE de `mountCrud` + vérification de propriété avant écriture.
