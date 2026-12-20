@@ -55,6 +55,20 @@ async function queryOne<T = Record<string, unknown>>(sql: string, params: unknow
   return list[0];
 }
 
+/**
+ * Lecture de colonne insensible à la casse.
+ *
+ * MySQL 8.0 et MariaDB ne renvoient pas toujours le nom de colonne
+ * d'`information_schema` avec la même casse (cf. le test cascade : MySQL 8.0
+ * renvoie un libellé différent de MariaDB 10.11, d'où `actual: undefined`).
+ * On alias systématiquement les colonnes ET on lit la valeur sans tenir compte
+ * de la casse : les deux moteurs passent alors les mêmes tests.
+ */
+function field(row: Record<string, unknown>, name: string): unknown {
+  const key = Object.keys(row).find((column) => column.toLowerCase() === name.toLowerCase());
+  return key === undefined ? undefined : row[key];
+}
+
 async function columnNames(table: string): Promise<string[]> {
   const [rows] = await getDatabasePool().query(
     'SELECT column_name AS c FROM information_schema.columns WHERE table_schema = ? AND table_name = ?',
@@ -137,13 +151,18 @@ test('delivery tracking rows cascade when their delivery is deleted', async (t) 
   if (!reachable) return t.skip('MySQL indisponible');
   await runMigrations();
 
-  const fk = await queryOne<{ delete_rule: string }>(
-    `SELECT delete_rule FROM information_schema.referential_constraints
+  const fk = await queryOne<Record<string, unknown>>(
+    `SELECT delete_rule AS delete_rule
+       FROM information_schema.referential_constraints
       WHERE constraint_schema = ? AND table_name = 'livraison_suivis'
         AND referenced_table_name = 'livraisons'`,
     [databaseConfig.database]
   );
-  assert.equal(fk.delete_rule, 'CASCADE', 'un suivi doit disparaître avec sa livraison');
+  assert.equal(
+    String(field(fk, 'delete_rule') ?? '').toUpperCase(),
+    'CASCADE',
+    'un suivi doit disparaître avec sa livraison'
+  );
 });
 
 test('all business tables use utf8mb4', async (t) => {
