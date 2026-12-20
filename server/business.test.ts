@@ -1,7 +1,16 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import request from 'supertest';
 import { app } from '../server';
+import { closeDatabase } from './database';
+
+// La session est désormais persistée en MySQL : le pool ouvre des sockets
+// qui, sans fermeture, empêchent le process de se terminer — tous les tests
+// passent puis le process reste figé (aucun résumé, run à l'infini).
+// migrations.test.ts ferme déjà le pool via ce même hook.
+after(async () => {
+  await closeDatabase();
+});
 
 // ============================================================================
 // Tests métier : comportement observable de l'API (pas d'intégrité interne).
@@ -154,13 +163,13 @@ test('protected routes are closed to anonymous callers', async () => {
 // ---------------------------------------------------------------------------
 // Isolation multi-tenant
 //
-// DÉFAUT CONNU documenté par ces deux tests : mountCrud (server/routes/
-// crud.routes.ts) renvoie la collection entière sans passer par
-// filterByTenant, alors que ce helper existe et est appliqué côté livraisons.
-// Conséquence : un admin du tenant 1 lit les produits des tenants 2/3/4 en
-// liste ET par ID (et pourrait les modifier/supprimer : PUT/DELETE ne filtre
-// pas non plus). Marqué `todo` : le test tourne et publie l'écart sans casser
-// la CI, il devient une garde active dès que mountCrud filtre (Phase 4).
+// mountCrud (server/routes/crud.routes.ts) filtre désormais via
+// filterByTenant — correction vérifiée par les deux tests ci-dessous. Même
+// défaut, encore ouvert dans le server.ts commité (Phase 1 non livrée) et
+// dans dashboard.routes.ts / ai.routes.ts : d'où le marqueur `todo` — les
+// tests tournent à chaque CI et publient l'écart sans casser la build.
+// **Action : supprimer les options `todo` dès que la Phase 1 est commitée**
+// (docs/ARCHITECTURE.md §6) pour les transformer en gardes actives.
 // ---------------------------------------------------------------------------
 
 test(
@@ -206,5 +215,69 @@ test(
       .map((client) => `#${client.id} ${client.nom} (tenant ${client.tenant_id})`);
 
     assert.deepEqual(foreign, [], `fuite de données inter-tenants:\n${foreign.join('\n')}`);
+  }
+);
+
+test(
+  'dashboard views are scoped to the caller tenant',
+  { todo: 'dashboard.routes.ts : vérifier après la Phase 1 (le server.ts commité sert encore l’ancien code non filtré)' },
+  async () => {
+    const { cookie } = await login('admin@mihaja.mg'); // tenant_id = 1
+
+    const scoped = await request(app).get(`${API}/produits`).set('Cookie', cookie);
+    const scopedIds = new Set(
+      (scoped.body.items as Array<{ id: number }>).map((product) => product.id)
+    );
+    assert.ok(scopedIds.size > 0, 'le tenant 1 doit avoir des produits');
+
+    // Les métriques racine ne doivent compter que les produits du tenant.
+    const dashboard = await request(app).get(`${API}/dashboard`).set('Cookie', cookie);
+    assert.equal(dashboard.status, 200);
+    assert.equal(
+      dashboard.body.stats.total_produits,
+      scopedIds.size,
+      `total_produits doit être limité au tenant (reçu ${dashboard.body.stats.total_produits}, attendu ${scopedIds.size})`
+    );
+
+    // Le top-5 ne doit contenir que des produits du tenant : le seed place
+    // des produits tenant 2/3/4 en tête de liste non filtrée.
+    const top = await request(app).get(`${API}/dashboard/top-products`).set('Cookie', cookie);
+    const foreign = (top.body.top_products as Array<{ id: number; nom: string }>)
+      .filter((item) => !scopedIds.has(item.id))
+      .map((item) => `#${item.id} ${item.nom}`);
+    assert.deepEqual(
+      foreign,
+      [],
+      `top-products contient des produits étrangers:\n${foreign.join('\n')}`
+    );
+  }
+);
+
+test(
+  'ai quick views are scoped to the caller tenant',
+  { todo: 'ai.routes.ts : vérifier après la Phase 1 (le server.ts commité sert encore l’ancien code non filtré)' },
+  async () => {
+    const { cookie } = await login('admin@mihaja.mg'); // tenant_id = 1
+
+    const top = await request(app).get(`${API}/ai/quick/top-products`).set('Cookie', cookie);
+    assert.equal(top.status, 200);
+    const foreignTop = (top.body.items as Array<{ id: number; nom: string; tenant_id?: number }>)
+      .filter((item) => item.tenant_id !== 1)
+      .map((item) => `#${item.id} ${item.nom} (tenant ${item.tenant_id})`);
+    assert.deepEqual(
+      foreignTop,
+      [],
+      `quick/top-products contient des produits étrangers:\n${foreignTop.join('\n')}`
+    );
+
+    const low = await request(app).get(`${API}/ai/quick/low-stock`).set('Cookie', cookie);
+    const foreignLow = (low.body.items as Array<{ id: number; tenant_id?: number }>)
+      .filter((item) => item.tenant_id !== 1)
+      .map((item) => `#${item.id} (tenant ${item.tenant_id})`);
+    assert.deepEqual(
+      foreignLow,
+      [],
+      `quick/low-stock contient des produits étrangers:\n${foreignLow.join('\n')}`
+    );
   }
 );

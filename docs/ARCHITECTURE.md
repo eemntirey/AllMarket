@@ -174,24 +174,21 @@ concilié.
 **Corrigé dans l'arbre de travail** : `mountCrud` (`server/routes/crud.routes.ts`)
 passe désormais `filterByTenant` sur la liste, le détail, `PUT`/`PATCH` et
 `DELETE` (l'index est retrouvé par identité de référence dans le tableau réel,
-`filterByTenant` renvoyant une copie). Vérifié : les tests
-`products are scoped…` et `clients are scoped…` passent en local.
+`filterByTenant` renvoyant une copie). De même, `dashboard.routes.ts` et
+`ai.routes.ts` scopent toutes leurs lectures d'état (métriques, top-5, alertes,
+vues rapides, chat). Vérifié : les tests `…are scoped…` passent en local.
 
-**Attention** : le correctif vit dans un fichier de la Phase 1 **pas encore
-commité**. Le `server.ts` commité sur `main` contient l'ancien `mountCrud`
+**Attention** : ces correctifs vivent dans des fichiers de la Phase 1 **pas
+encore commités**. Le `server.ts` commité sur `main` contient l'ancien code
 sans filtrage — la fuite reste active sur `main` jusqu'à la livraison du
 découpage.
 
-**Même classe de défaut, non corrigé (candidat Phase 4)** — lecture seule,
-`state.*` lu sans `filterByTenant` :
+**Seul défaut restant (candidat Phase 4)** — `admin.routes.ts` : vues de stock
+et agrégats plateforme lus sans `filterByTenant` ni garde de rôle (décision de
+design attendue : filtrer par tenant ou réserver au super-admin).
 
-| Fichier | Exposition |
-|---|---|
-| `dashboard.routes.ts` | produits, clients, ventes et factures de **tous** les tenants dans les métriques, top-5 et alertes |
-| `ai.routes.ts` | lignes produits/factures complètes des autres tenants dans les réponses `items` |
-| `admin.routes.ts` | vues de stock et agrégats plateforme, sans garde de rôle |
-
-Déjà propres : `stocks.routes.ts`, `delivery.routes.ts`, `crud.routes.ts`.
+Déjà propres : `stocks.routes.ts`, `delivery.routes.ts`, `crud.routes.ts`,
+`dashboard.routes.ts`, `ai.routes.ts`.
 
 **Suivi** : les deux tests `…are scoped…` de `server/business.test.ts` sont
 marqués `todo` et tournent à chaque CI. **Dès la livraison de la Phase 1 :
