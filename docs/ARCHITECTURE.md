@@ -33,7 +33,7 @@ fonctionnalité : on consolide.
 > savoir quelles routes existent.** Ne jamais recréer de liste manuelle — le test
 > `every protected route family stays reachable when authenticated` l'interdit.
 
-### Phase 1 — en cours
+### Phase 1 — ✅ livrée (`94f0f7c`)
 Découpage de `server.ts` (1765 → 1468 lignes) :
 
 ```
@@ -45,10 +45,12 @@ server/middleware/security.ts → same-origin
 server/database.ts         → pool MySQL + runner de migrations
 server/helpers.ts          → fonctions pures (+ tests)
 server/seedData.ts         → données de démarrage
+server/routes/*.ts         → 10 routeurs extraits (crud, dashboard, ai, …)
+server/repositories/*.ts   → accès données (auth, seed, product, audit)
 ```
 
-Cible restante : `server/routes/*.ts`, `server/repositories/*.ts`,
-`server/services/*.ts`.
+Livré en même temps : la persistance MySQL des produits (Phase 2b-1,
+`PRODUCTS_STORAGE`, migration `004`, `product.repository.ts`).
 
 ---
 
@@ -157,8 +159,8 @@ services:
 | # | Phase | Statut |
 |---|---|---|
 | 0 | Filet de sécurité : fallback `404`, tests de routes, CI | ✅ terminée |
-| 1 | Découpage de `server.ts` en routes/middleware/services | 🔄 en cours |
-| 2 | Persistance MySQL : auth, repositories, modules | ⬜ à faire |
+| 1 | Découpage de `server.ts` en routes/middleware/services | ✅ terminée (`94f0f7c`) |
+| 2 | Persistance MySQL : auth, repositories, modules | 🔄 en cours — produits (2b-1) livrés ; reste : auth complète, commandes (2b-2), ventes/factures |
 | 3 | Paiements réels : webhooks signés, idempotence, conciliation | ⬜ à faire |
 | 4 | Permission source unique + audit `audit_logs` | ⬜ à faire |
 | 5 | Tests d'intégration avec base + CI complète | 🟡 socle fait (base `_test`, CI MySQL, schéma) + tests métier API (`server/business.test.ts`) ; restent : commande→stock→audit, concurrence sur le dernier stock |
@@ -169,19 +171,15 @@ concilié.
 
 ## 6. Défauts connus
 
-### Fuite inter-tenants — 🟡 corrigée sur `mountCrud`, en attente de commit
+### Fuite inter-tenants — ✅ corrigée et livrée sur `main` (`94f0f7c`)
 
-**Corrigé dans l'arbre de travail** : `mountCrud` (`server/routes/crud.routes.ts`)
-passe désormais `filterByTenant` sur la liste, le détail, `PUT`/`PATCH` et
-`DELETE` (l'index est retrouvé par identité de référence dans le tableau réel,
-`filterByTenant` renvoyant une copie). De même, `dashboard.routes.ts` et
-`ai.routes.ts` scopent toutes leurs lectures d'état (métriques, top-5, alertes,
-vues rapides, chat). Vérifié : les tests `…are scoped…` passent en local.
-
-**Attention** : ces correctifs vivent dans des fichiers de la Phase 1 **pas
-encore commités**. Le `server.ts` commité sur `main` contient l'ancien code
-sans filtrage — la fuite reste active sur `main` jusqu'à la livraison du
-découpage.
+`mountCrud` (`server/routes/crud.routes.ts`) filtre via `filterByTenant` sur la
+liste, le détail, `PUT`/`PATCH` et `DELETE` (l'index est retrouvé par identité
+de référence dans le tableau réel, `filterByTenant` renvoyant une copie).
+`dashboard.routes.ts` et `ai.routes.ts` scopent toutes leurs lectures d'état
+(métriques, top-5, alertes, vues rapides, chat). Les 4 tests `…are scoped…`
+de `server/business.test.ts` sont **actifs** (plus de marquage `todo`) et
+tournent à chaque CI.
 
 **Seul défaut restant (candidat Phase 4)** — `admin.routes.ts` : vues de stock
 et agrégats plateforme lus sans `filterByTenant` ni garde de rôle (décision de
@@ -190,6 +188,9 @@ design attendue : filtrer par tenant ou réserver au super-admin).
 Déjà propres : `stocks.routes.ts`, `delivery.routes.ts`, `crud.routes.ts`,
 `dashboard.routes.ts`, `ai.routes.ts`.
 
-**Suivi** : les deux tests `…are scoped…` de `server/business.test.ts` sont
-marqués `todo` et tournent à chaque CI. **Dès la livraison de la Phase 1 :
-supprimer les deux options `todo`** pour les transformer en gardes actives.
+**Dette Phase 4 tracée le 20/12** — endpoints desk absents du serveur
+(`GET/POST/DELETE /desk/columns/:module`, routes `/desk/filters/…`,
+`POST/DELETE /desk/favorites`, `POST /desk/sync/push`) : le client reçoit des
+404 mais replie sur `localStorage` (limitation prototype, pas une fuite).
+À implémenter avec les tests dans la Phase 4, avec les stubs existants de
+`admin.routes.ts`.
