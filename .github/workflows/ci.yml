@@ -7,13 +7,43 @@ on:
 jobs:
   validate:
     runs-on: ubuntu-latest
+
+    env:
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: "3306"
+      MYSQL_USER: root
+      MYSQL_PASSWORD: root
+      MYSQL_DATABASE: allmarket_test
+      TEST_MYSQL_DATABASE: allmarket_test
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: allmarket_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
+
       - run: npm ci --legacy-peer-deps
+
+      # Schema migrations run against the dedicated *_test database only.
+      - name: Verify migrations
+        run: npm run db:migrate
+
       - run: npm run lint
       - run: npm test
       - run: npm run build

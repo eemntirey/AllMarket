@@ -11,14 +11,14 @@ fonctionnalité : on consolide.
 | Élément | Statut |
 |---|---|
 | `tsc --noEmit` | ✅ vert |
-| Tests (`npm test`) | ✅ 20/20 |
+| Tests (`npm test`) | ✅ 26/26 |
 | Build (`npm run build`) | ✅ vert |
-| CI (`.github/workflows/ci.yml`) | ✅ lint + test + build |
+| CI (`.github/workflows/ci.yml`) | ✅ lint + test + build, **avec service MySQL 8** |
 | Fallback API inconnue | ✅ `401` si non authentifié, `404` si authentifié |
-| MySQL + migrations | ✅ 2 migrations, 16 tables |
+| MySQL + migrations | ✅ 3 migrations, 22 tables |
+| Tests d'intégration avec base | ✅ 6 tests sur `allmarket_test` (schéma, idempotence, contraintes) |
 | Persistance des données | ❌ `state` toujours en mémoire |
 | Paiements réels (webhooks) | ❌ simulation |
-| Tests d'intégration avec base | ❌ |
 
 ### Phase 0 — terminée
 - Fallback API honnête (fin de `server.ts`) : plus de `{ items: [], data: [] }`.
@@ -62,6 +62,10 @@ Cible restante : `server/routes/*.ts`, `server/repositories/*.ts`,
   `order_items`, `rfqs`, `audit_logs`
 - `002_commerce.sql` — `clients`, `fournisseurs`, `sales`, `sale_items`,
   `invoices`, `invoice_payments`, `payments`
+- `003_logistics.sql` — `entrepots`, `livreurs`, `vehicules`, `itineraires`,
+  `livraisons`, `livraison_suivis`
+
+**22 tables** au total.
 
 Commandes :
 ```
@@ -92,6 +96,10 @@ Les seeds et le frontend utilisent des **alias** qui ne sont pas stockés en bas
 | `invoices` | `montant_ht`, `tva`, `montant_ttc`, `montant_paye` | `total_ttc` = `montant_ttc` ; `paiements` = joints `invoice_payments` |
 | `payments` | `invoice_id` | `facture_numero` (joint `invoices.numero`) |
 | `sales` | `date_sale` | `date` (l'API historique utilise `date`) |
+| `vehicules` | `immatriculation`, `capacite_kg` | `plaque_immatriculation`, `capacite_charge` |
+| `livraisons` | `adresse`, `date_prevue` | `adresse_livraison`, `date_livraison_prevue` |
+| `livraisons` | (table `livraison_suivis`) | `suivis[]` = jointure |
+| `itineraires` | `points_intermediaires` (TEXT) | chaîne JSON telle quelle |
 
 Toute nouvelle colonne canonique doit être ajoutée ici.
 
@@ -121,13 +129,25 @@ npm run build   # vite build
 ```
 
 - Tests unitaires : `server/helpers.test.ts` (fonctions pures).
-- Tests de routes : `server/app.test.ts` (supertest, sur l'app réelle).
-- Les tests ne nécessitent **pas** MySQL (état en mémoire).
+- Tests de routes : `server/app.test.ts` (supertest, sur l'app réelle) —
+  ne nécessitent pas MySQL.
+- Tests d'intégration : `server/migrations.test.ts` — tournent contre une base
+  dédiée `allmarket_test`, avec deux garde-fous :
+  - le nom de base doit se terminer par `_test`, sinon le test échoue
+    (jamais de troncature sur la base de dev) ;
+  - si MySQL est injoignable, les tests sont `skipped` au lieu d'échouer,
+    donc `npm test` reste vert hors ligne.
 
-Phase 5 prévue : base `allmarket_test`, troncature entre tests, tests
-d'intégration commandes/paiements/tenants, tests de concurrence.
+### CI
 
-CI : `npm ci --legacy-peer-deps` → lint → test → build.
+```yaml
+services:
+  mysql:            # MySQL 8.0 fourni à chaque run
+    image: mysql:8.0
+    env: { MYSQL_DATABASE: allmarket_test, MYSQL_ROOT_PASSWORD: root }
+```
+
+Étapes : `npm ci` → `npm run db:migrate` → lint → test → build.
 `package-lock.json` doit être commité pour que `npm ci` fonctionne.
 
 ---
@@ -141,7 +161,7 @@ CI : `npm ci --legacy-peer-deps` → lint → test → build.
 | 2 | Persistance MySQL : auth, repositories, modules | ⬜ à faire |
 | 3 | Paiements réels : webhooks signés, idempotence, conciliation | ⬜ à faire |
 | 4 | Permission source unique + audit `audit_logs` | ⬜ à faire |
-| 5 | Tests d'intégration avec base + CI complète | ⬜ à faire |
+| 5 | Tests d'intégration avec base + CI complète | 🟡 socle fait (base `_test`, CI MySQL, schéma) ; restent les tests métier |
 | 6 | Production : SSL, logs, sauvegardes, secrets | ⬜ à faire |
 
 **Phase 3 dépend de la 2** : un paiement sans base persistante ne peut pas être
