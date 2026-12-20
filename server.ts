@@ -1,32 +1,11 @@
-import express, { NextFunction, Request, Response } from 'express';
+import 'dotenv/config';
+import express, { Request, Response } from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import {
-  ALL_PERMISSIONS,
-  initialClients,
-  initialComptes,
-  initialEcritures,
-  initialEmployes,
-  initialEntrepots,
-  initialFournisseurs,
-  initialInvoices,
-  initialItineraires,
-  initialLivraisons,
-  initialLivreurs,
-  initialNotifications,
-  initialOrders,
-  initialPayments,
-  initialPlans,
-  initialProducts,
-  initialRoles,
-  initialSales,
-  initialTenants,
-  initialUsers,
-  initialVehicules,
-  type UserRecord,
-} from './server/seedData';
+import { ALL_PERMISSIONS, type UserRecord } from './server/seedData';
 import {
   ALLOWED_DELIVERY_STATUSES,
   ALLOWED_DRIVER_STATUSES,
@@ -40,170 +19,37 @@ import {
   hashPassword,
   isActiveDeliveryStatus,
   isActiveDriverStatus,
-  isSameOriginRequest,
   nextDeliveryStatus,
   normalizeDeliveryStatus,
-  parseCookies,
   sanitizeCrudPayload,
   sanitizeUser,
   validateItineraryDates,
   verifyPassword,
 } from './server/helpers';
+import {
+  checkDatabaseConnection,
+  closeDatabase,
+  runMigrations,
+} from './server/database';
+import { state } from './server/state';
+import {
+  clearSession,
+  createSession,
+  getSessionUser,
+  IDEMPOTENCY_TTL_MS,
+  pruneCaches,
+  requireAuth,
+  requireSuperAdmin,
+} from './server/middleware/auth';
+import { enforceSameOriginForMutations } from './server/middleware/security';
+import { app } from './server/app';
 
-const app = express();
+export { app };
 const PORT = 3000;
-
-app.use(express.json({ limit: '5mb' }));
-app.use(express.urlencoded({ extended: true }));
-
-// In-memory state (resets on container restart)
-const state = {
-  tenants: [...initialTenants],
-  users: [...initialUsers],
-  products: [...initialProducts],
-  clients: [...initialClients] as Array<Record<string, any>>,
-  fournisseurs: [...initialFournisseurs] as Array<Record<string, any>>,
-  sales: [...initialSales] as Array<Record<string, any>>,
-  invoices: [...initialInvoices] as Array<Record<string, any>>,
-  payments: [...initialPayments] as Array<Record<string, any>>,
-  orders: [...initialOrders] as Array<Record<string, any>>,
-  entrepots: [...initialEntrepots] as Array<Record<string, any>>,
-  livreurs: [...initialLivreurs] as Array<Record<string, any>>,
-  vehicules: [...initialVehicules] as Array<Record<string, any>>,
-  livraisons: initialLivraisons.map((l) => ({ ...l, suivis: Array.isArray(l.suivis) ? l.suivis.map((s) => ({ ...s })) : [] })) as Array<Record<string, any>>,
-  itineraires: [...initialItineraires] as Array<Record<string, any>>,
-  employes: [...initialEmployes] as Array<Record<string, any>>,
-  presences: [] as Array<Record<string, any>>,
-  conges: [] as Array<Record<string, any>>,
-  salaires: [] as Array<Record<string, any>>,
-  primes: [] as Array<Record<string, any>>,
-  stagiaires: [] as Array<Record<string, any>>,
-  comptes: [...initialComptes] as Array<Record<string, any>>,
-  ecritures: [...initialEcritures] as Array<Record<string, any>>,
-  tresorerie: [] as Array<Record<string, any>>,
-  commandesAchat: [] as Array<Record<string, any>>,
-  receptions: [] as Array<Record<string, any>>,
-  devis: [] as Array<Record<string, any>>,
-  bonsLivraison: [] as Array<Record<string, any>>,
-  avoirs: [] as Array<Record<string, any>>,
-  documents: [] as Array<Record<string, any>>,
-  modelesDocuments: [] as Array<Record<string, any>>,
-  roles: [...initialRoles] as Array<Record<string, any>>,
-  notifications: [...initialNotifications] as Array<Record<string, any>>,
-  plans: [...initialPlans] as Array<Record<string, any>>,
-  favorites: [] as Array<Record<string, any>>,
-  rfqs: [] as Array<Record<string, any>>,
-  sessions: new Map<string, { userId: number; expiresAt: number }>(),
-  idempotencyOrders: new Map<string, { payload: Record<string, any>; createdAt: number }>(),
-};
-
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const IDEMPOTENCY_MAX_ENTRIES = 500;
-const IDEMPOTENCY_TTL_MS = 60 * 60 * 1000;
-
-function pruneCaches() {
-  const now = Date.now();
-  for (const [token, entry] of state.sessions) {
-    if (entry.expiresAt <= now) state.sessions.delete(token);
-  }
-  for (const [key, entry] of state.idempotencyOrders) {
-    if (now - entry.createdAt > IDEMPOTENCY_TTL_MS) state.idempotencyOrders.delete(key);
-  }
-  while (state.idempotencyOrders.size > IDEMPOTENCY_MAX_ENTRIES) {
-    const oldestKey = state.idempotencyOrders.keys().next().value;
-    if (!oldestKey) break;
-    state.idempotencyOrders.delete(oldestKey);
-  }
-}
-
-setInterval(pruneCaches, 15 * 60 * 1000).unref();
-
-function isSecureRequest(req: Request): boolean {
-  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
-  return req.secure || proto === 'https';
-}
-
-function getSessionUser(req: Request): UserRecord | null {
-  const cookies = parseCookies(req.headers.cookie);
-  const authHeader = req.headers.authorization;
-  const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
-  const token = bearerToken || cookies.erp_access_token;
-  if (!token) return null;
-  const entry = state.sessions.get(token);
-  if (!entry) return null;
-  if (entry.expiresAt <= Date.now()) {
-    state.sessions.delete(token);
-    return null;
-  }
-  return state.users.find((u) => u.id === entry.userId && u.is_active) || null;
-}
-
-function createSession(req: Request, res: Response, userId: number): string {
-  pruneCaches();
-  const token = crypto.randomBytes(32).toString('hex');
-  state.sessions.set(token, { userId, expiresAt: Date.now() + SESSION_TTL_MS });
-  const cookieAttrs = isSecureRequest(req)
-    ? 'Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=604800'
-    : 'Path=/; HttpOnly; SameSite=Lax; Max-Age=604800';
-  res.setHeader('Set-Cookie', [
-    `erp_access_token=${encodeURIComponent(token)}; ${cookieAttrs}`,
-  ]);
-  return token;
-}
-
-function clearSession(req: Request, res: Response) {
-  const cookies = parseCookies(req.headers.cookie);
-  if (cookies.erp_access_token) {
-    state.sessions.delete(cookies.erp_access_token);
-  }
-  const cookieAttrs = isSecureRequest(req)
-    ? 'Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0'
-    : 'Path=/; HttpOnly; SameSite=Lax; Max-Age=0';
-  res.setHeader('Set-Cookie', [`erp_access_token=; ${cookieAttrs}`]);
-}
-
-function enforceSameOriginForMutations(req: Request, res: Response, next: NextFunction) {
-  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
-    const ok = isSameOriginRequest({
-      origin: req.headers.origin,
-      host: req.headers.host,
-      forwardedHost: String(req.headers['x-forwarded-host'] || ''),
-    });
-    if (!ok) {
-      return res.status(403).json({ message: 'Requête cross-origin refusée.' });
-    }
-  }
-  next();
-}
-
-function requireAuth(req: Request, res: Response, next: NextFunction) {
-  const user = getSessionUser(req);
-  if (!user) {
-    return res.status(401).json({ message: 'Authentification requise.' });
-  }
-  (req as Request & { authUser?: UserRecord }).authUser = user;
-  next();
-}
-
-function requireSuperAdmin(req: Request, res: Response, next: NextFunction) {
-  const user = getSessionUser(req);
-  if (!user) {
-    return res.status(401).json({ message: 'Authentification requise.' });
-  }
-  if ((user.role || '').toLowerCase() !== 'super_admin') {
-    return res.status(403).json({ message: 'Accès réservé au Super Admin.' });
-  }
-  (req as Request & { authUser?: UserRecord }).authUser = user;
-  next();
-}
 
 function nextId(list: Array<{ id?: number }>): number {
   return list.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0) + 1;
 }
-
-// Health endpoints
-app.get('/health', (_req, res) => res.json({ status: 'ok', service: 'site-market-erp' }));
-app.get('/ready', (_req, res) => res.json({ status: 'ready' }));
 
 const api = express.Router();
 api.use(enforceSameOriginForMutations);
@@ -1689,14 +1535,19 @@ api.post('/ai/chat', (req, res) => {
   });
 });
 
-// Fallback for unmapped API endpoints
-api.use((_req, res) => {
-  res.json({ items: [], data: [] });
+// Fallback final : aucune route API connue ne doit retourner 200 avec des données fictives.
+api.use((req, res) => {
+  res.status(404).json({
+    error: 'NOT_FOUND',
+    message: `Route API introuvable: ${req.method} ${req.originalUrl}`,
+  });
 });
 
 app.use('/api/v1', api);
 
 async function startServer() {
+  await runMigrations();
+  await checkDatabaseConnection();
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
@@ -1723,7 +1574,20 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(signal, async () => {
+    await closeDatabase();
+    process.exit(0);
+  });
+}
+
+const isMainModule =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMainModule) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}
