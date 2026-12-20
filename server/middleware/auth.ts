@@ -3,6 +3,11 @@ import type { NextFunction, Request, Response } from 'express';
 import type { UserRecord } from '../seedData';
 import { parseCookies } from '../helpers';
 import { state } from '../state';
+import {
+  createDatabaseSession,
+  deleteDatabaseSession,
+  findUserBySessionToken,
+} from '../repositories/auth.repository';
 
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const IDEMPOTENCY_MAX_ENTRIES = 500;
@@ -45,10 +50,30 @@ export function getSessionUser(req: Request): UserRecord | null {
   return state.users.find((user) => user.id === entry.userId && user.is_active) || null;
 }
 
-export function createSession(req: Request, res: Response, userId: number): string {
+export async function getSessionUserFromDatabase(req: Request): Promise<UserRecord | null> {
+  const cookies = parseCookies(req.headers.cookie);
+  const authHeader = req.headers.authorization;
+  const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  const token = bearerToken || cookies.erp_access_token;
+  if (!token) return null;
+  try {
+    const databaseUser = await findUserBySessionToken(token);
+    if (databaseUser) return databaseUser;
+  } catch {
+    // Cache mémoire conservé comme fallback.
+  }
+  return getSessionUser(req);
+}
+
+export async function createSession(req: Request, res: Response, userId: number): Promise<string> {
   pruneCaches();
   const token = crypto.randomBytes(32).toString('hex');
   state.sessions.set(token, { userId, expiresAt: Date.now() + SESSION_TTL_MS });
+  try {
+    await createDatabaseSession(token, userId, new Date(Date.now() + SESSION_TTL_MS));
+  } catch {
+    // Cache mémoire conservé comme fallback pendant une indisponibilité MySQL.
+  }
   const cookieAttrs = isSecureRequest(req)
     ? 'Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=604800'
     : 'Path=/; HttpOnly; SameSite=Lax; Max-Age=604800';
@@ -58,24 +83,27 @@ export function createSession(req: Request, res: Response, userId: number): stri
   return token;
 }
 
-export function clearSession(req: Request, res: Response): void {
+export async function clearSession(req: Request, res: Response): Promise<void> {
   const cookies = parseCookies(req.headers.cookie);
-  if (cookies.erp_access_token) state.sessions.delete(cookies.erp_access_token);
+  if (cookies.erp_access_token) {
+    state.sessions.delete(cookies.erp_access_token);
+    await deleteDatabaseSession(cookies.erp_access_token);
+  }
   const cookieAttrs = isSecureRequest(req)
     ? 'Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0'
     : 'Path=/; HttpOnly; SameSite=Lax; Max-Age=0';
   res.setHeader('Set-Cookie', [`erp_access_token=; ${cookieAttrs}`]);
 }
 
-export function requireAuth(req: Request, res: Response, next: NextFunction) {
-  const user = getSessionUser(req);
+export async function requireAuth(req: Request, res: Response, next: NextFunction) {
+  const user = await getSessionUserFromDatabase(req);
   if (!user) return res.status(401).json({ message: 'Authentification requise.' });
   (req as Request & { authUser?: UserRecord }).authUser = user;
   next();
 }
 
-export function requireSuperAdmin(req: Request, res: Response, next: NextFunction) {
-  const user = getSessionUser(req);
+export async function requireSuperAdmin(req: Request, res: Response, next: NextFunction) {
+  const user = await getSessionUserFromDatabase(req);
   if (!user) return res.status(401).json({ message: 'Authentification requise.' });
   if ((user.role || '').toLowerCase() !== 'super_admin') {
     return res.status(403).json({ message: 'Accès réservé au Super Admin.' });

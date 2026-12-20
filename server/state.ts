@@ -62,6 +62,8 @@ export const state = {
   plans: [...initialPlans] as Array<Record<string, any>>,
   favorites: [] as Array<Record<string, any>>,
   rfqs: [] as Array<Record<string, any>>,
+  deskColumns: new Map<string, Record<string, any>>(),
+  deskFilters: new Map<string, Record<string, any>>(),
   sessions: new Map<string, { userId: number; expiresAt: number }>(),
   idempotencyOrders: new Map<string, { payload: Record<string, any>; createdAt: number }>(),
 };

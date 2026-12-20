@@ -164,18 +164,11 @@ test('protected routes are closed to anonymous callers', async () => {
 // Isolation multi-tenant
 //
 // mountCrud (server/routes/crud.routes.ts) filtre désormais via
-// filterByTenant — correction vérifiée par les deux tests ci-dessous. Même
-// défaut, encore ouvert dans le server.ts commité (Phase 1 non livrée) et
-// dans dashboard.routes.ts / ai.routes.ts : d'où le marqueur `todo` — les
-// tests tournent à chaque CI et publient l'écart sans casser la build.
-// **Action : supprimer les options `todo` dès que la Phase 1 est commitée**
-// (docs/ARCHITECTURE.md §6) pour les transformer en gardes actives.
+// filterByTenant. Les vues dashboard et IA utilisent également filterByTenant.
+// Ces tests sont des gardes actives de l'isolation inter-tenants.
 // ---------------------------------------------------------------------------
 
-test(
-  'products are scoped to the caller tenant',
-  { todo: 'mountCrud ne filtre pas par tenant : fuite inter-tenants en liste et par ID (Phase 4)' },
-  async () => {
+test('products are scoped to the caller tenant', async () => {
     const { cookie } = await login('admin@mihaja.mg'); // tenant_id = 1
 
     const response = await request(app).get(`${API}/produits`).set('Cookie', cookie);
@@ -198,13 +191,32 @@ test(
       404,
       `le détail d'un produit étranger doit être refusé (reçu ${detail.status})`
     );
-  }
-);
+  });
 
-test(
-  'clients are scoped to the caller tenant',
-  { todo: 'les 4 clients du seed sont en tenant 1 : ce test ne détecte rien tant que mountCrud ne filtre pas' },
-  async () => {
+  test('product CRUD writes remain scoped to the authenticated tenant', async () => {
+    const { cookie } = await login('admin@mihaja.mg');
+    const created = await request(app)
+      .post(`${API}/produits`)
+      .set('Cookie', cookie)
+      .send({ reference: `TEST-${Date.now()}`, nom: 'Produit CRUD test', tenant_id: 2 });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.tenant_id, 1, 'tenant_id fourni par le client doit être ignoré');
+
+    const updated = await request(app)
+      .patch(`${API}/produits/${created.body.id}`)
+      .set('Cookie', cookie)
+      .send({ quantite_stock: 7 });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.body.quantite_stock, 7);
+
+    const deleted = await request(app)
+      .delete(`${API}/produits/${created.body.id}`)
+      .set('Cookie', cookie);
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.body.deleted, true);
+  });
+
+test('clients are scoped to the caller tenant', async () => {
     const { cookie } = await login('admin@mihaja.mg'); // tenant_id = 1
 
     const response = await request(app).get(`${API}/clients`).set('Cookie', cookie);
@@ -215,13 +227,9 @@ test(
       .map((client) => `#${client.id} ${client.nom} (tenant ${client.tenant_id})`);
 
     assert.deepEqual(foreign, [], `fuite de données inter-tenants:\n${foreign.join('\n')}`);
-  }
-);
+  });
 
-test(
-  'dashboard views are scoped to the caller tenant',
-  { todo: 'dashboard.routes.ts : vérifier après la Phase 1 (le server.ts commité sert encore l’ancien code non filtré)' },
-  async () => {
+test('dashboard views are scoped to the caller tenant', async () => {
     const { cookie } = await login('admin@mihaja.mg'); // tenant_id = 1
 
     const scoped = await request(app).get(`${API}/produits`).set('Cookie', cookie);
@@ -250,13 +258,9 @@ test(
       [],
       `top-products contient des produits étrangers:\n${foreign.join('\n')}`
     );
-  }
-);
+  });
 
-test(
-  'ai quick views are scoped to the caller tenant',
-  { todo: 'ai.routes.ts : vérifier après la Phase 1 (le server.ts commité sert encore l’ancien code non filtré)' },
-  async () => {
+test('ai quick views are scoped to the caller tenant', async () => {
     const { cookie } = await login('admin@mihaja.mg'); // tenant_id = 1
 
     const top = await request(app).get(`${API}/ai/quick/top-products`).set('Cookie', cookie);
@@ -279,5 +283,4 @@ test(
       [],
       `quick/low-stock contient des produits étrangers:\n${foreignLow.join('\n')}`
     );
-  }
-);
+  });
