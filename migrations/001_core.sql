@@ -1,0 +1,144 @@
+CREATE TABLE IF NOT EXISTS tenants (
+  id BIGINT UNSIGNED PRIMARY KEY,
+  nom VARCHAR(190) NOT NULL,
+  slug VARCHAR(190) NOT NULL UNIQUE,
+  domaine VARCHAR(190),
+  ville VARCHAR(190),
+  telephone VARCHAR(50),
+  email VARCHAR(190),
+  adresse VARCHAR(255),
+  verifie BOOLEAN NOT NULL DEFAULT FALSE,
+  papi_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS users (
+  id BIGINT UNSIGNED PRIMARY KEY,
+  tenant_id BIGINT UNSIGNED NULL,
+  email VARCHAR(190) NOT NULL UNIQUE,
+  username VARCHAR(190),
+  password_hash VARCHAR(255) NOT NULL,
+  nom VARCHAR(190) NOT NULL,
+  prenom VARCHAR(190),
+  telephone VARCHAR(50),
+  role VARCHAR(50) NOT NULL,
+  permissions JSON NULL,
+  must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_users_tenant FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash CHAR(64) PRIMARY KEY,
+  user_id BIGINT UNSIGNED NOT NULL,
+  expires_at TIMESTAMP NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  last_used_at TIMESTAMP NULL,
+  CONSTRAINT fk_sessions_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS products (
+  id BIGINT UNSIGNED PRIMARY KEY,
+  tenant_id BIGINT UNSIGNED NOT NULL,
+  reference VARCHAR(190) NOT NULL,
+  nom VARCHAR(190) NOT NULL,
+  categorie VARCHAR(100) NOT NULL,
+  categorie_nom VARCHAR(190),
+  description_courte TEXT,
+  description_longue TEXT,
+  prix_vente_ht DECIMAL(15,2) NOT NULL DEFAULT 0,
+  prix_achat_ht DECIMAL(15,2) NOT NULL DEFAULT 0,
+  prix_gros DECIMAL(15,2) NOT NULL DEFAULT 0,
+  tva DECIMAL(5,2) NOT NULL DEFAULT 0,
+  quantite_stock DECIMAL(15,3) NOT NULL DEFAULT 0,
+  seuil_alerte DECIMAL(15,3) NOT NULL DEFAULT 0,
+  moq DECIMAL(15,3) NOT NULL DEFAULT 1,
+  unite VARCHAR(30),
+  image_url TEXT,
+  badge VARCHAR(100),
+  note DECIMAL(3,2),
+  avis INT UNSIGNED NOT NULL DEFAULT 0,
+  tiers_prix JSON NULL,
+  fournisseur JSON NULL,
+  visible_catalogue BOOLEAN NOT NULL DEFAULT TRUE,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_products_tenant_reference (tenant_id, reference),
+  CONSTRAINT fk_products_tenant FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS orders (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  tenant_id BIGINT UNSIGNED NULL,
+  user_id BIGINT UNSIGNED NULL,
+  reference VARCHAR(50) NOT NULL UNIQUE,
+  client_nom VARCHAR(190) NOT NULL,
+  client_email VARCHAR(190),
+  client_telephone VARCHAR(50),
+  adresse_livraison VARCHAR(255),
+  ville VARCHAR(190),
+  code_postal VARCHAR(20),
+  pays VARCHAR(100) NOT NULL DEFAULT 'Madagascar',
+  mode_paiement VARCHAR(30) NOT NULL,
+  paiement_mode VARCHAR(30) NOT NULL,
+  paiement_operateur VARCHAR(50),
+  paiement_telephone VARCHAR(50),
+  paiement_statut VARCHAR(30) NOT NULL DEFAULT 'en_attente',
+  paiement_reference VARCHAR(190),
+  statut VARCHAR(30) NOT NULL DEFAULT 'en_attente',
+  montant_total DECIMAL(15,2) NOT NULL,
+  total_ht DECIMAL(15,2) NOT NULL,
+  total_ttc DECIMAL(15,2) NOT NULL,
+  idempotency_key VARCHAR(100),
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_orders_idempotency (idempotency_key),
+  CONSTRAINT fk_orders_tenant FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE SET NULL,
+  CONSTRAINT fk_orders_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS order_items (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  order_id BIGINT UNSIGNED NOT NULL,
+  product_id BIGINT UNSIGNED NULL,
+  reference VARCHAR(190),
+  nom VARCHAR(190) NOT NULL,
+  quantite DECIMAL(15,3) NOT NULL,
+  prix_unitaire DECIMAL(15,2) NOT NULL,
+  montant_total DECIMAL(15,2) NOT NULL,
+  CONSTRAINT fk_order_items_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+  CONSTRAINT fk_order_items_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS rfqs (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  tenant_id BIGINT UNSIGNED NULL,
+  reference VARCHAR(50) NOT NULL UNIQUE,
+  product VARCHAR(190) NOT NULL,
+  quantity VARCHAR(100),
+  budget VARCHAR(100),
+  city VARCHAR(190),
+  statut VARCHAR(30) NOT NULL DEFAULT 'nouvelle',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_rfqs_tenant FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  tenant_id BIGINT UNSIGNED NULL,
+  user_id BIGINT UNSIGNED NULL,
+  action VARCHAR(100) NOT NULL,
+  entity_type VARCHAR(100) NOT NULL,
+  entity_id VARCHAR(100),
+  ip_address VARCHAR(45),
+  user_agent VARCHAR(255),
+  metadata JSON NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_audit_created (created_at),
+  CONSTRAINT fk_audit_tenant FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE SET NULL,
+  CONSTRAINT fk_audit_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
