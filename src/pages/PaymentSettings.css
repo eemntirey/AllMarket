@@ -98,8 +98,8 @@
 }
 
 .btn-primary {
-  background: var(--color-primary);
-  color: var(--color-text-on-primary);
+  background: #121417;
+  color: #ffffff;
 }
 
 .btn-secondary {

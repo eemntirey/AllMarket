@@ -50,45 +50,89 @@ export function AuthProvider({ children, fetchSubscriptionOnInit = true }) {
     }, []);
 
     useEffect(() => {
+        let active = true;
         const token = authStorage.getAccessToken();
         const userData = authStorage.getUser();
         const tenantData = authStorage.getTenant();
+        const isElectron = !!(typeof window !== 'undefined' && window.electron && window.electron.secureStore);
 
-        // A1 : web — restaurer la session depuis les données utilisateur même
-        // sans token en localStorage (les tokens sont en cookies HttpOnly).
-        // Electron — exiger le token (secureStore).
-        const hasValidSession = userData && (token || typeof window !== 'undefined' && window.localStorage);
-        if (hasValidSession) {
-            try {
-                setUser(userData);
-                setIsAuthenticated(true);
-                // Restaurer le flag must_change_password depuis les donnees
-                // utilisateur persistees (storage local / localStorage).
-                setMustChangePassword(Boolean(userData.must_change_password));
-
-                if (tenantData) {
-                    setTenant(tenantData);
-                }
-
-                authStorage.remove(AUTH_KEYS.SUBSCRIPTION);
-            } catch (error) {
-                authStorage.clear();
-                setUser(null);
-                setTenant(null);
-                setSubscription(null);
-                setSubscriptionLoading(false);
-                setIsAuthenticated(false);
-            }
-        } else {
+        const clearLocalSession = () => {
+            authStorage.clear();
             setUser(null);
             setTenant(null);
             setSubscription(null);
             setSubscriptionLoading(false);
             setIsAuthenticated(false);
             setMustChangePassword(false);
-        }
+        };
 
-        setLoading(false);
+        const restoreSession = async () => {
+            if (!userData) {
+                clearLocalSession();
+                if (active) setLoading(false);
+                return;
+            }
+
+            if (isElectron && !token) {
+                clearLocalSession();
+                if (active) setLoading(false);
+                return;
+            }
+
+            // Sur web, valider silencieusement la session cookie auprès du serveur
+            // pour éviter tout appel protégé (notifications/events/refresh) avec un
+            // localStorage obsolète après redémarrage du serveur ou expiration du cookie.
+            if (!isElectron && typeof fetch === 'function') {
+                try {
+                    const res = await fetch('/api/v1/auth/session', { credentials: 'include' });
+                    if (!active) return;
+                    const payload = res.ok ? await res.json().catch(() => null) : null;
+                    if (!payload?.authenticated || !payload?.user) {
+                        clearLocalSession();
+                        setLoading(false);
+                        return;
+                    }
+                    const freshUser = payload.user;
+                    const freshTenant = payload.tenant || tenantData;
+                    authStorage.setUser(freshUser);
+                    if (freshTenant) {
+                        authStorage.setTenant(freshTenant);
+                        setTenant(freshTenant);
+                    }
+                    setUser(freshUser);
+                    setIsAuthenticated(true);
+                    setMustChangePassword(Boolean(freshUser.must_change_password));
+                    authStorage.remove(AUTH_KEYS.SUBSCRIPTION);
+                    window.dispatchEvent(new Event('auth:login'));
+                } catch {
+                    if (!active) return;
+                    clearLocalSession();
+                } finally {
+                    if (active) setLoading(false);
+                }
+                return;
+            }
+
+            try {
+                setUser(userData);
+                setIsAuthenticated(true);
+                setMustChangePassword(Boolean(userData.must_change_password));
+                if (tenantData) {
+                    setTenant(tenantData);
+                }
+                authStorage.remove(AUTH_KEYS.SUBSCRIPTION);
+            } catch {
+                clearLocalSession();
+            } finally {
+                if (active) setLoading(false);
+            }
+        };
+
+        restoreSession();
+
+        return () => {
+            active = false;
+        };
     }, []);
 
     useEffect(() => {
@@ -147,6 +191,7 @@ export function AuthProvider({ children, fetchSubscriptionOnInit = true }) {
 
             setUser(userData);
             setIsAuthenticated(true);
+            window.dispatchEvent(new Event('auth:login'));
             if (userData?.tenant_id || userData?.tenant?.id) {
                 setSubscriptionLoading(true);
             }
@@ -221,6 +266,7 @@ export function AuthProvider({ children, fetchSubscriptionOnInit = true }) {
             setTenant(tenantData || null);
             setIsAuthenticated(true);
             setMustChangePassword(mustChangeFlag);
+            window.dispatchEvent(new Event('auth:login'));
             if (normalizedUser?.tenant_id || normalizedUser?.tenant?.id) {
                 setSubscriptionLoading(true);
             }

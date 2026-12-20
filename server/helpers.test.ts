@@ -3,12 +3,21 @@ import assert from 'node:assert/strict';
 import {
   calculateOrderTotals,
   computeDashboardMetrics,
+  enrichDelivery,
+  enrichDriver,
+  enrichItinerary,
+  enrichVehicle,
+  filterByTenant,
   hashPassword,
+  isActiveDeliveryStatus,
+  isActiveDriverStatus,
   isSameOriginRequest,
+  nextDeliveryStatus,
   parseCookies,
   resolveUnitPrice,
   sanitizeCrudPayload,
   sanitizeUser,
+  validateItineraryDates,
   verifyPassword,
 } from './helpers';
 import { initialProducts, initialUsers } from './seedData';
@@ -93,3 +102,56 @@ test('computeDashboardMetrics aggregates revenue, stock alerts, and receivables'
   assert.equal(metrics.receivablesCount, 1);
   assert.equal(metrics.creances_total, 200000);
 });
+
+test('nextDeliveryStatus advances delivery flow and handles en_cours alias', () => {
+  assert.equal(nextDeliveryStatus('en_attente'), 'chargee');
+  assert.equal(nextDeliveryStatus('chargee'), 'en_route');
+  assert.equal(nextDeliveryStatus('en_route'), 'livree');
+  assert.equal(nextDeliveryStatus('en_cours'), 'livree');
+  assert.equal(nextDeliveryStatus('livree'), null);
+  assert.equal(nextDeliveryStatus('echec'), null);
+});
+
+test('isActiveDeliveryStatus and isActiveDriverStatus cover legacy and canonical statuses', () => {
+  assert.equal(isActiveDeliveryStatus('en_cours'), true);
+  assert.equal(isActiveDeliveryStatus('en_route'), true);
+  assert.equal(isActiveDeliveryStatus('livree'), false);
+  assert.equal(isActiveDriverStatus('actif'), true);
+  assert.equal(isActiveDriverStatus('disponible'), true);
+  assert.equal(isActiveDriverStatus('en_mission'), true);
+  assert.equal(isActiveDriverStatus('inactif'), false);
+});
+
+test('validateItineraryDates rejects return dates earlier than departure', () => {
+  assert.equal(validateItineraryDates('2026-05-01T08:00', '2026-05-01T18:00').valid, true);
+  assert.equal(validateItineraryDates('2026-05-02T08:00', '2026-05-01T18:00').valid, false);
+});
+
+test('delivery enrichment keeps aliases synchronized and resolves driver and vehicle labels', () => {
+  const drivers = [enrichDriver({ id: 1, prenom: 'Tojo', nom: 'Rabe', statut: 'actif' })];
+  const vehicles = [enrichVehicle({ id: 2, marque: 'Isuzu', modele: 'NPR', immatriculation: '5678 TBA', capacite_kg: 4000 })];
+  const routes = [enrichItinerary({ id: 3, nom: 'Tournée Nord', livreur_id: 1, vehicule_id: 2 }, drivers, vehicles)];
+  const enriched = enrichDelivery(
+    { id: 10, client_nom: 'ACME', adresse: 'Ivandry', date_prevue: '2026-05-01T10:00', livreur_id: 1, vehicule_id: 2, itineraire_id: 3, statut: 'en_cours' },
+    drivers,
+    vehicles,
+    routes
+  );
+  assert.equal(drivers[0].nom_complet, 'Tojo Rabe');
+  assert.equal(vehicles[0].plaque_immatriculation, '5678 TBA');
+  assert.equal(routes[0].livreur_nom, 'Tojo Rabe');
+  assert.equal(routes[0].vehicule_plaque, '5678 TBA');
+  assert.equal(enriched.nom_destinataire, 'ACME');
+  assert.equal(enriched.adresse_livraison, 'Ivandry');
+  assert.equal(enriched.statut, 'en_route');
+});
+
+test('filterByTenant isolates records per tenant except super_admin', () => {
+  const rows = [
+    { id: 1, tenant_id: 1 },
+    { id: 2, tenant_id: 2 },
+  ];
+  assert.equal(filterByTenant(rows, { role: 'admin', tenant_id: 1 }).length, 1);
+  assert.equal(filterByTenant(rows, { role: 'super_admin', tenant_id: null }).length, 2);
+});
+

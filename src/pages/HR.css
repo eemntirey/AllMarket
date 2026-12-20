@@ -100,7 +100,96 @@
 
 .hr-section-actions {
   display: flex;
+  align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hr-gen-controls {
+  display: inline-flex;
+  align-items: center;
+  height: 38px;
+  padding: 0 3px 0 6px;
+  gap: 0;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.hr-gen-controls:focus-within {
+  border-color: var(--color-onyx);
+  box-shadow: 0 0 0 3px rgba(18, 20, 23, 0.08);
+}
+
+.hr-gen-controls input[type='number'] {
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+  -moz-appearance: textfield;
+}
+
+.hr-gen-controls input[type='number']::-webkit-outer-spin-button,
+.hr-gen-controls input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.hr-gen-controls input[type='number']:hover,
+.hr-gen-controls input[type='number']:focus {
+  background: var(--color-background);
+}
+
+.hr-gen-controls input[type='number']:nth-of-type(1) {
+  width: 48px;
+}
+
+.hr-gen-controls input[type='number']:nth-of-type(2) {
+  width: 68px;
+  margin-left: 2px;
+  border-left: 1px solid var(--color-border-subtle);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.main-layout .page-container .hr-gen-controls .btn-secondary {
+  min-height: 30px;
+  height: 30px;
+  margin-left: 4px;
+  padding: 0 12px;
+  border: none;
+  border-left: 1px solid var(--color-border);
+  border-radius: 0 6px 6px 0;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.main-layout .page-container .hr-gen-controls .btn-secondary:hover:not(:disabled) {
+  background: var(--color-background);
+  border-left-color: var(--color-border);
+  color: var(--color-text);
+}
+
+.main-layout[data-theme='dark'] .hr-gen-controls:focus-within {
+  border-color: #f4f4f2;
+  box-shadow: 0 0 0 3px rgba(244, 244, 242, 0.12);
+}
+
+.main-layout[data-theme='dark'] .hr-gen-controls input[type='number']:hover,
+.main-layout[data-theme='dark'] .hr-gen-controls input[type='number']:focus,
+.main-layout[data-theme='dark'] .page-container .hr-gen-controls .btn-secondary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
 }
 
 /* ==================== HR EMPLOYEE SUMMARY ==================== */

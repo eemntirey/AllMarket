@@ -33,7 +33,8 @@ const EMPTY_FORM = {
 
 const NUMERIC_FIELDS = ['prix_achat_ht', 'prix_vente_ht', 'quantite_stock', 'seuil_alerte'];
 
-const formatCurrency = (value) => `${(Number(value) || 0).toFixed(2)} Ar`;
+const formatCurrency = (value) =>
+  `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(Math.round(Number(value) || 0)).replace(/\u202F/g, ' ')}\u00A0Ar`;
 
 const marginOf = (product) => {
   const achat = Number(product?.prix_achat_ht) || 0;
@@ -450,7 +451,7 @@ console.error('Error deleting product:', err);
           <div className="stat-label">Stock total</div>
         </div>
         <div className="stat-card">
-          <div className="stat-value">{totalStockValue.toFixed(2)} Ar</div>
+          <div className="stat-value">{formatCurrency(totalStockValue)}</div>
           <div className="stat-label">Valeur du stock</div>
         </div>
       </div>

@@ -3,14 +3,10 @@ import { Outlet, useLocation } from 'react-router-dom';
 import DesktopSidebar from './DesktopSidebar';
 import TopBar from './TopBar';
 import CommandPalette from './CommandPalette';
-import DarkModeToggle from './DarkModeToggle';
-import ChatInput from './ChatInput';
-import { saleService, stockService, factureService, dashboardService } from '../../services/api';
 import './DesktopLayout.css';
 
 const DesktopLayout = ({ darkMode, onToggleDarkMode, onLogout, counters, notifications, unreadCount, onMarkAsRead, onMarkAllAsRead }) => {
   const location = useLocation();
-  const isDashboardView = location.pathname === '/dashboard';
   const isAIView = location.pathname === '/ai';
 
   const [collapsed, setCollapsed] = useState(() => {
@@ -80,13 +76,6 @@ const DesktopLayout = ({ darkMode, onToggleDarkMode, onLogout, counters, notific
           <Outlet />
         </main>
       </div>
-
-      {!isDashboardView && !isAIView && (
-        <>
-          <DarkModeToggle enabled={darkMode} onChange={onToggleDarkMode} />
-          <ChatInput />
-        </>
-      )}
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </div>

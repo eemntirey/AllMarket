@@ -364,7 +364,7 @@ const Invoices = () => {
 
   const formatCurrency = (amount) => {
     const value = Number(amount) || 0;
-    return value.toFixed(2) + ' Ar';
+    return `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(Math.round(value)).replace(/\u202F/g, ' ')}\u00A0Ar`;
   };
 
   const formatDate = (dateString) => {
@@ -511,7 +511,8 @@ const Invoices = () => {
                             {getStatusBadge(invoice.statut).label}
                           </span>
                         </td>
-                        <td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          <div className="table-actions">
                             <button
                               onClick={() => viewInvoiceDetails(invoice)}
                               className="btn-small btn-view"
@@ -535,6 +536,7 @@ const Invoices = () => {
                               <i className="ti ti-cash" aria-hidden="true" />
                             </button>
                           )}
+                          </div>
                         </td>
                       </tr>
                       {isExpanded && (

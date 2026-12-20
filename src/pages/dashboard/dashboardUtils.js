@@ -45,11 +45,11 @@ export const toNumber = (value, fallback = 0) => {
   return fallback;
 };
 
-export const formatNumber = (value) => numberFormatter.format(toNumber(value));
+export const formatNumber = (value) => numberFormatter.format(toNumber(value)).replace(/\u202f|\u00a0/g, ' ');
 
-export const formatCurrency = (value) => `${numberFormatter.format(toNumber(value))} Ar`;
+export const formatCurrency = (value) => `${formatNumber(value)} Ar`;
 
-export const formatCurrencyExact = (value) => `${exactNumberFormatter.format(toNumber(value))} Ar`;
+export const formatCurrencyExact = (value) => `${exactNumberFormatter.format(toNumber(value)).replace(/\u202f|\u00a0/g, ' ')} Ar`;
 
 export const formatCompactCurrency = (value) => {
   const amount = toNumber(value);

@@ -13,7 +13,7 @@ import './Pages.css';
 
 const formatCurrency = (amount) => {
   const value = Number(amount) || 0;
-  return value.toFixed(2) + ' Ar';
+  return `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(Math.round(value)).replace(/\u202F/g, ' ')}\u00A0Ar`;
 };
 
 const formatDate = (dateString) => {

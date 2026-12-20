@@ -3,8 +3,6 @@ import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useNotifications } from '../../contexts/NotificationContext';
 import DashboardRail from './DashboardRail';
-import DarkModeToggle from './DarkModeToggle';
-import ChatInput from './ChatInput';
 import DesktopLayout from './DesktopLayout';
 import CommandPalette from './CommandPalette';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
@@ -180,13 +178,6 @@ const MainLayout = () => {
       <main className="main-content">
         <Outlet />
       </main>
-
-      {!isDashboardView && !isAIView && (
-        <>
-          <DarkModeToggle enabled={darkMode} onChange={toggleDarkMode} />
-          <ChatInput />
-        </>
-      )}
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </div>

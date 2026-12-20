@@ -12,6 +12,7 @@ import {
   initialEntrepots,
   initialFournisseurs,
   initialInvoices,
+  initialItineraires,
   initialLivraisons,
   initialLivreurs,
   initialNotifications,
@@ -27,13 +28,25 @@ import {
   type UserRecord,
 } from './server/seedData';
 import {
+  ALLOWED_DELIVERY_STATUSES,
+  ALLOWED_DRIVER_STATUSES,
   calculateOrderTotals,
   computeDashboardMetrics,
+  enrichDelivery,
+  enrichDriver,
+  enrichItinerary,
+  enrichVehicle,
+  filterByTenant,
   hashPassword,
+  isActiveDeliveryStatus,
+  isActiveDriverStatus,
   isSameOriginRequest,
+  nextDeliveryStatus,
+  normalizeDeliveryStatus,
   parseCookies,
   sanitizeCrudPayload,
   sanitizeUser,
+  validateItineraryDates,
   verifyPassword,
 } from './server/helpers';
 
@@ -57,8 +70,8 @@ const state = {
   entrepots: [...initialEntrepots] as Array<Record<string, any>>,
   livreurs: [...initialLivreurs] as Array<Record<string, any>>,
   vehicules: [...initialVehicules] as Array<Record<string, any>>,
-  livraisons: [...initialLivraisons] as Array<Record<string, any>>,
-  itineraires: [] as Array<Record<string, any>>,
+  livraisons: initialLivraisons.map((l) => ({ ...l, suivis: Array.isArray(l.suivis) ? l.suivis.map((s) => ({ ...s })) : [] })) as Array<Record<string, any>>,
+  itineraires: [...initialItineraires] as Array<Record<string, any>>,
   employes: [...initialEmployes] as Array<Record<string, any>>,
   presences: [] as Array<Record<string, any>>,
   conges: [] as Array<Record<string, any>>,
@@ -248,38 +261,72 @@ api.post('/public/commandes', (req, res) => {
   }
 
   const body = req.body || {};
+  const clientObj = body.client && typeof body.client === 'object' ? body.client : {};
   const rawItems = Array.isArray(body.lignes)
     ? body.lignes
     : Array.isArray(body.items)
       ? body.items
       : [];
   if (rawItems.length === 0) {
-    return res.status(400).json({ error: 'Le panier est vide' });
+    return res.status(400).json({ error: 'Le panier est vide', message: 'Le panier est vide.' });
   }
 
   const { lines, total } = calculateOrderTotals(rawItems, state.products);
   const user = getSessionUser(req);
   const reference = `CMD-${new Date().getFullYear()}-${String(1000 + state.orders.length + 1)}`;
-  const order = {
+
+  const fullName = [clientObj.prenom || body.prenom, clientObj.nom || body.nom]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+  const paiementMode = body.paiement_mode === 'online' ? 'online' : 'delivery';
+  const rawMethod = String(body.paiement_operateur || body.payment_method || body.mode_paiement || '')
+    .trim()
+    .toLowerCase();
+  const validOnlineMethods = new Set(['mvola', 'orange_money', 'airtel_money', 'bred', 'carte_bancaire']);
+  const normalizedMethod =
+    paiementMode === 'delivery'
+      ? 'livraison'
+      : validOnlineMethods.has(rawMethod)
+        ? rawMethod
+        : 'mvola';
+  const paymentPhone = String(
+    body.paiement_telephone || clientObj.telephone || body.client_telephone || body.telephone || user?.telephone || ''
+  ).trim();
+
+  const order: Record<string, any> = {
     id: nextId(state.orders),
     reference,
-    client_nom: body.client_nom || body.nom || (user ? `${user.prenom} ${user.nom}` : 'Client Marketplace'),
-    client_email: body.client_email || body.email || user?.email || '',
-    client_telephone: body.client_telephone || body.telephone || user?.telephone || '',
-    adresse_livraison: body.adresse_livraison || body.adresse || '',
-    ville: body.ville || 'Antananarivo',
-    mode_paiement: body.mode_paiement || 'mvola',
+    client_nom: body.client_nom || fullName || (user ? `${user.prenom} ${user.nom}` : 'Client Marketplace'),
+    client_email: clientObj.email || body.client_email || body.email || user?.email || '',
+    client_telephone: clientObj.telephone || body.client_telephone || body.telephone || user?.telephone || '',
+    adresse_livraison: clientObj.adresse || body.adresse_livraison || body.adresse || '',
+    ville: clientObj.ville || body.ville || 'Antananarivo',
+    code_postal: clientObj.code_postal || body.code_postal || '',
+    pays: clientObj.pays || body.pays || 'Madagascar',
+    mode_paiement: normalizedMethod,
+    paiement_mode: paiementMode,
+    paiement_operateur: paiementMode === 'online' ? normalizedMethod.toUpperCase() : null,
+    paiement_telephone: paiementMode === 'online' ? paymentPhone : null,
+    paiement_statut: paiementMode === 'online' ? 'en_attente' : 'a_la_livraison',
+    paiement_reference: null,
     statut: 'en_attente',
     montant_total: total,
+    total_ht: total,
+    total_ttc: total,
     user_id: user?.id ?? null,
     tenant_id: lines[0]?.tenant_id ?? 1,
     tenant_nom: lines[0]?.tenant_nom ?? 'MIHAJA Distribution SARL',
     lignes: lines,
+    items: lines,
     historique: [
       {
         statut: 'en_attente',
         date: new Date().toISOString(),
-        commentaire: 'Commande enregistrée sur la marketplace.',
+        commentaire:
+          paiementMode === 'online'
+            ? `Commande enregistrée — paiement en ligne (${normalizedMethod.toUpperCase()}) en attente.`
+            : 'Commande enregistrée — paiement à la livraison.',
       },
     ],
     created_at: new Date().toISOString(),
@@ -323,21 +370,124 @@ api.get('/public/commandes/tracking/:ref', (req, res) => {
   if (!order) {
     return res.status(404).json({ error: 'Aucune commande trouvée pour cette référence.' });
   }
-  res.json({ commande: order, ...order });
+  const enriched = {
+    ...order,
+    total_ht: order.total_ht ?? order.montant_total ?? 0,
+    total_ttc: order.total_ttc ?? order.montant_total ?? 0,
+    items: order.items ?? order.lignes ?? [],
+  };
+  res.json({ commande: enriched, ...enriched });
 });
 
 api.post('/public/commandes/:ref/papi-payment', (req, res) => {
   const ref = req.params.ref.trim().toUpperCase();
   const order = state.orders.find((o) => String(o.reference).toUpperCase() === ref);
   if (!order) {
-    return res.status(404).json({ error: 'Commande introuvable' });
+    return res.status(404).json({ error: 'Commande introuvable', message: 'Commande introuvable.' });
   }
+  const body = req.body || {};
+  const allowedMethods = new Set(['MVOLA', 'ORANGE_MONEY', 'AIRTEL_MONEY', 'BRED']);
+  const requestedMethod = String(body.payment_method || order.paiement_operateur || 'MVOLA')
+    .trim()
+    .toUpperCase();
+  const method = allowedMethods.has(requestedMethod) ? requestedMethod : 'MVOLA';
+  const phone = String(
+    body.telephone || body.client?.telephone || order.paiement_telephone || order.client_telephone || ''
+  ).trim();
+
+  if (method !== 'BRED' && phone.replace(/\D/g, '').length < 8) {
+    return res.status(400).json({
+      error: 'Numéro de téléphone invalide',
+      message: 'Veuillez indiquer un numéro mobile money valide (au moins 8 chiffres).',
+    });
+  }
+
+  const paymentRef = order.paiement_reference || `PAPI-${order.reference}-${String(Date.now()).slice(-4)}`;
+  order.paiement_mode = 'online';
+  order.mode_paiement = method.toLowerCase();
+  order.paiement_operateur = method;
+  order.paiement_telephone = method === 'BRED' ? null : phone;
+  order.paiement_reference = paymentRef;
+  if (order.paiement_statut !== 'paye') {
+    order.paiement_statut = 'en_attente';
+  }
+
+  let payment = state.payments.find((p) => p.reference === paymentRef);
+  if (!payment) {
+    payment = {
+      id: nextId(state.payments),
+      reference: paymentRef,
+      facture_reference: order.reference,
+      client_nom: order.client_nom,
+      montant: order.montant_total,
+      mode_paiement: method.toLowerCase(),
+      statut: order.paiement_statut === 'paye' ? 'confirme' : 'en_attente',
+      date_paiement: new Date().toISOString(),
+      telephone: order.paiement_telephone,
+      tenant_id: order.tenant_id ?? 1,
+    };
+    state.payments.unshift(payment);
+  }
+
   res.json({
     reference: order.reference,
-    status: 'pending',
+    payment_ref: paymentRef,
+    payment_method: method,
+    telephone: order.paiement_telephone,
+    amount: order.montant_total,
+    status: order.paiement_statut === 'paye' ? 'paid' : 'pending',
     payment_url: null,
-    qr_data: `MIHAJA-PAPI:${order.reference}:${order.montant_total}`,
-    message: 'Référence de paiement mobile générée (environnement démo).',
+    qr_data: `MIHAJA-PAPI:${paymentRef}:${order.montant_total}:${method}`,
+    demo: true,
+    message: `Demande de paiement ${method.replace('_', ' ')} enregistrée (environnement démo).`,
+  });
+});
+
+api.post('/public/commandes/:ref/papi-confirm', (req, res) => {
+  const ref = req.params.ref.trim().toUpperCase();
+  const order = state.orders.find((o) => String(o.reference).toUpperCase() === ref);
+  if (!order) {
+    return res.status(404).json({ error: 'Commande introuvable', message: 'Commande introuvable.' });
+  }
+  const now = new Date().toISOString();
+  order.paiement_statut = 'paye';
+  order.statut = 'confirmee';
+  order.paid_at = now;
+  if (!Array.isArray(order.historique)) order.historique = [];
+  order.historique.push({
+    statut: 'confirmee',
+    date: now,
+    commentaire: `Paiement confirmé (${order.paiement_operateur || order.mode_paiement || 'EN LIGNE'}) — réf. ${order.paiement_reference || order.reference}.`,
+  });
+
+  if (order.paiement_reference) {
+    const payment = state.payments.find((p) => p.reference === order.paiement_reference);
+    if (payment) {
+      payment.statut = 'confirme';
+      payment.date_paiement = now;
+    }
+  }
+
+  state.notifications.unshift({
+    id: nextId(state.notifications),
+    title: 'Paiement confirmé',
+    message: `${order.reference} — ${Number(order.montant_total || 0).toLocaleString('fr-MG')} Ar réglé via ${order.paiement_operateur || order.mode_paiement}.`,
+    type: 'success',
+    read: false,
+    read_at: null,
+    link: `/order-tracking/${order.reference}`,
+    created_at: now,
+    is_active: true,
+  });
+
+  res.json({
+    reference: order.reference,
+    payment_ref: order.paiement_reference,
+    payment_method: order.paiement_operateur || order.mode_paiement,
+    status: 'paid',
+    order_status: order.statut,
+    paid_at: now,
+    message: 'Paiement confirmé avec succès.',
   });
 });
 
@@ -345,9 +495,16 @@ api.get('/public/commandes/:ref/papi-status', (req, res) => {
   const ref = req.params.ref.trim().toUpperCase();
   const order = state.orders.find((o) => String(o.reference).toUpperCase() === ref);
   if (!order) {
-    return res.status(404).json({ error: 'Commande introuvable' });
+    return res.status(404).json({ error: 'Commande introuvable', message: 'Commande introuvable.' });
   }
-  res.json({ reference: order.reference, status: order.statut === 'payee' ? 'paid' : 'pending' });
+  const isPaid = order.paiement_statut === 'paye' || order.statut === 'payee' || order.statut === 'confirmee';
+  res.json({
+    reference: order.reference,
+    payment_ref: order.paiement_reference || null,
+    payment_method: order.paiement_operateur || order.mode_paiement || null,
+    status: isPaid ? 'paid' : order.paiement_mode === 'delivery' ? 'on_delivery' : 'pending',
+    order_status: order.statut,
+  });
 });
 
 api.get('/public/notifications', (req, res) => {
@@ -514,6 +671,15 @@ api.post('/auth/refresh', (req, res) => {
   }
   const access_token = createSession(req, res, user.id);
   res.json({ access_token, refresh_token: access_token, user: sanitizeUser(user) });
+});
+
+api.get('/auth/session', (req, res) => {
+  const user = getSessionUser(req);
+  if (!user) {
+    return res.json({ authenticated: false, user: null, tenant: null });
+  }
+  const tenant = user.tenant_id ? state.tenants.find((t) => t.id === user.tenant_id) || null : null;
+  res.json({ authenticated: true, user: sanitizeUser(user), tenant });
 });
 
 api.get('/auth/me', (req, res) => {
@@ -792,10 +958,400 @@ mountCrud('/paiements', 'payments', 'paiements', () => ({
   tenant_id: 1,
 }));
 mountCrud('/entrepots', 'entrepots', 'entrepots', () => ({ tenant_id: 1 }));
-mountCrud('/livreurs', 'livreurs', 'livreurs', () => ({ statut: 'disponible', tenant_id: 1 }));
-mountCrud('/vehicules', 'vehicules', 'vehicules', () => ({ statut: 'disponible', tenant_id: 1 }));
-mountCrud('/itineraires', 'itineraires', 'itineraires', () => ({ tenant_id: 1 }));
-mountCrud('/livraisons', 'livraisons', 'livraisons', () => ({ statut: 'en_attente', tenant_id: 1 }));
+
+// ======================================================
+// DELIVERY MANAGEMENT (dedicated enriched & tenant-isolated routes)
+// ======================================================
+const getAuthUser = (req: Request) => (req as Request & { authUser?: UserRecord }).authUser;
+const findScopedItem = (list: Array<Record<string, any>>, id: string, user?: UserRecord | null) =>
+  filterByTenant(list, user).find((item) => String(item.id) === String(id)) || null;
+
+// --- LIVREURS ---
+api.get('/livreurs/moi', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ message: 'Authentification requise.' });
+  const driver = state.livreurs.find(
+    (l) => String(l.utilisateur_id) === String(user.id) || (l.email && l.email.toLowerCase() === user.email.toLowerCase())
+  );
+  if (!driver) return res.status(404).json({ message: 'Aucun profil livreur associé.' });
+  res.json({ livreur: enrichDriver(driver) });
+});
+
+api.get('/livreurs/moi/livraisons', (req, res) => {
+  const user = getAuthUser(req);
+  if (!user) return res.status(401).json({ message: 'Authentification requise.' });
+  const driver = state.livreurs.find(
+    (l) => String(l.utilisateur_id) === String(user.id) || (l.email && l.email.toLowerCase() === user.email.toLowerCase())
+  );
+  if (!driver) return res.json({ livraisons: [], items: [], total: 0 });
+  const list = state.livraisons
+    .filter((l) => String(l.livreur_id) === String(driver.id))
+    .map((l) => enrichDelivery(l, state.livreurs, state.vehicules, state.itineraires));
+  res.json({ livraisons: list, items: list, total: list.length });
+});
+
+api.get('/livreurs', (req, res) => {
+  const list = filterByTenant(state.livreurs, getAuthUser(req)).map(enrichDriver);
+  res.json({ livreurs: list, items: list, total: list.length });
+});
+
+api.get('/livreurs/:id', (req, res) => {
+  const item = findScopedItem(state.livreurs, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Livreur introuvable.' });
+  res.json(enrichDriver(item));
+});
+
+api.post('/livreurs', (req, res) => {
+  const user = getAuthUser(req);
+  const payload = sanitizeCrudPayload(req.body);
+  const statut = ALLOWED_DRIVER_STATUSES.has(String(payload.statut || '').toLowerCase())
+    ? String(payload.statut).toLowerCase()
+    : 'actif';
+  const created = enrichDriver({
+    ...payload,
+    id: nextId(state.livreurs),
+    statut,
+    tenant_id: user?.tenant_id ?? 1,
+    created_at: new Date().toISOString(),
+  });
+  state.livreurs.unshift(created);
+  res.status(201).json(created);
+});
+
+api.put('/livreurs/:id', (req, res) => {
+  const item = findScopedItem(state.livreurs, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Livreur introuvable.' });
+  const payload = sanitizeCrudPayload(req.body);
+  if (payload.statut !== undefined && !ALLOWED_DRIVER_STATUSES.has(String(payload.statut).toLowerCase())) {
+    return res.status(400).json({ message: 'Statut de livreur invalide.' });
+  }
+  const idx = state.livreurs.findIndex((l) => l.id === item.id);
+  const updated = enrichDriver({
+    ...item,
+    ...payload,
+    nom_complet: `${payload.prenom ?? item.prenom ?? ''} ${payload.nom ?? item.nom ?? ''}`.trim(),
+    updated_at: new Date().toISOString(),
+  });
+  state.livreurs[idx] = updated;
+  res.json(updated);
+});
+
+api.delete('/livreurs/:id', (req, res) => {
+  const item = findScopedItem(state.livreurs, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Livreur introuvable.' });
+  const idx = state.livreurs.findIndex((l) => l.id === item.id);
+  const [removed] = state.livreurs.splice(idx, 1);
+  res.json({ deleted: true, item: removed });
+});
+
+api.post('/livreurs/:id/associer-utilisateur', (req, res) => {
+  const item = findScopedItem(state.livreurs, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Livreur introuvable.' });
+  const utilisateurId = Number(req.body?.utilisateur_id);
+  if (!utilisateurId || Number.isNaN(utilisateurId)) {
+    return res.status(400).json({ message: 'ID utilisateur valide requis.' });
+  }
+  const targetUser = state.users.find((u) => u.id === utilisateurId);
+  if (!targetUser) {
+    return res.status(404).json({ message: `Utilisateur #${utilisateurId} introuvable.` });
+  }
+  item.utilisateur_id = targetUser.id;
+  item.updated_at = new Date().toISOString();
+  res.json({ livreur: enrichDriver(item), message: 'Compte associé.' });
+});
+
+// --- VEHICULES ---
+api.get('/vehicules', (req, res) => {
+  const list = filterByTenant(state.vehicules, getAuthUser(req)).map(enrichVehicle);
+  res.json({ vehicules: list, items: list, total: list.length });
+});
+
+api.get('/vehicules/:id', (req, res) => {
+  const item = findScopedItem(state.vehicules, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Véhicule introuvable.' });
+  res.json(enrichVehicle(item));
+});
+
+api.post('/vehicules', (req, res) => {
+  const user = getAuthUser(req);
+  const payload = sanitizeCrudPayload(req.body);
+  const created = enrichVehicle({
+    ...payload,
+    id: nextId(state.vehicules),
+    statut: payload.statut || 'disponible',
+    tenant_id: user?.tenant_id ?? 1,
+    created_at: new Date().toISOString(),
+  });
+  state.vehicules.unshift(created);
+  res.status(201).json(created);
+});
+
+api.put('/vehicules/:id', (req, res) => {
+  const item = findScopedItem(state.vehicules, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Véhicule introuvable.' });
+  const payload = sanitizeCrudPayload(req.body);
+  const idx = state.vehicules.findIndex((v) => v.id === item.id);
+  const plate = payload.plaque_immatriculation ?? payload.immatriculation ?? item.plaque_immatriculation ?? item.immatriculation ?? '';
+  const charge = payload.capacite_charge !== undefined ? payload.capacite_charge : (payload.capacite_kg !== undefined ? payload.capacite_kg : item.capacite_charge);
+  const updated = enrichVehicle({
+    ...item,
+    ...payload,
+    plaque_immatriculation: plate,
+    immatriculation: plate,
+    capacite_charge: charge,
+    capacite_kg: charge,
+    updated_at: new Date().toISOString(),
+  });
+  state.vehicules[idx] = updated;
+  res.json(updated);
+});
+
+api.delete('/vehicules/:id', (req, res) => {
+  const item = findScopedItem(state.vehicules, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Véhicule introuvable.' });
+  const idx = state.vehicules.findIndex((v) => v.id === item.id);
+  const [removed] = state.vehicules.splice(idx, 1);
+  res.json({ deleted: true, item: removed });
+});
+
+// --- ITINERAIRES ---
+api.get('/itineraires', (req, res) => {
+  const list = filterByTenant(state.itineraires, getAuthUser(req)).map((it) =>
+    enrichItinerary(it, state.livreurs, state.vehicules)
+  );
+  res.json({ itineraires: list, items: list, total: list.length });
+});
+
+api.get('/itineraires/:id', (req, res) => {
+  const item = findScopedItem(state.itineraires, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Itinéraire introuvable.' });
+  res.json(enrichItinerary(item, state.livreurs, state.vehicules));
+});
+
+api.post('/itineraires', (req, res) => {
+  const user = getAuthUser(req);
+  const payload = sanitizeCrudPayload(req.body);
+  const dateCheck = validateItineraryDates(payload.date_depart, payload.date_retour);
+  if (!dateCheck.valid) return res.status(400).json({ message: dateCheck.message });
+  const created = {
+    ...payload,
+    id: nextId(state.itineraires),
+    statut: payload.statut || 'planifie',
+    tenant_id: user?.tenant_id ?? 1,
+    created_at: new Date().toISOString(),
+  };
+  state.itineraires.unshift(created);
+  res.status(201).json(enrichItinerary(created, state.livreurs, state.vehicules));
+});
+
+api.put('/itineraires/:id', (req, res) => {
+  const item = findScopedItem(state.itineraires, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Itinéraire introuvable.' });
+  const payload = sanitizeCrudPayload(req.body);
+  const dateCheck = validateItineraryDates(payload.date_depart ?? item.date_depart, payload.date_retour ?? item.date_retour);
+  if (!dateCheck.valid) return res.status(400).json({ message: dateCheck.message });
+  const idx = state.itineraires.findIndex((it) => it.id === item.id);
+  const updated = {
+    ...item,
+    ...payload,
+    livreur_nom: undefined,
+    vehicule_plaque: undefined,
+    updated_at: new Date().toISOString(),
+  };
+  state.itineraires[idx] = updated;
+  res.json(enrichItinerary(updated, state.livreurs, state.vehicules));
+});
+
+api.delete('/itineraires/:id', (req, res) => {
+  const item = findScopedItem(state.itineraires, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Itinéraire introuvable.' });
+  const idx = state.itineraires.findIndex((it) => it.id === item.id);
+  const [removed] = state.itineraires.splice(idx, 1);
+  res.json({ deleted: true, item: removed });
+});
+
+// --- LIVRAISONS (stats MUST come before /:id!) ---
+api.get('/livraisons/stats', (req, res) => {
+  const scopedDeliveries = filterByTenant(state.livraisons, getAuthUser(req));
+  const scopedDrivers = filterByTenant(state.livreurs, getAuthUser(req));
+  const scopedVehicles = filterByTenant(state.vehicules, getAuthUser(req));
+  const scopedRoutes = filterByTenant(state.itineraires, getAuthUser(req));
+  res.json({
+    total: scopedDeliveries.length,
+    en_cours: scopedDeliveries.filter((l) => isActiveDeliveryStatus(l.statut)).length,
+    livrees: scopedDeliveries.filter((l) => l.statut === 'livree').length,
+    livreurs_actifs: scopedDrivers.filter((d) => isActiveDriverStatus(d.statut)).length,
+    vehicules_disponibles: scopedVehicles.filter((v) => v.statut === 'disponible').length,
+    itineraires_en_cours: scopedRoutes.filter((it) => it.statut === 'en_cours').length,
+  });
+});
+
+api.get('/livraisons', (req, res) => {
+  const list = filterByTenant(state.livraisons, getAuthUser(req)).map((l) =>
+    enrichDelivery(l, state.livreurs, state.vehicules, state.itineraires)
+  );
+  res.json({ livraisons: list, items: list, total: list.length });
+});
+
+api.get('/livraisons/:id', (req, res) => {
+  const item = findScopedItem(state.livraisons, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Livraison introuvable.' });
+  res.json(enrichDelivery(item, state.livreurs, state.vehicules, state.itineraires));
+});
+
+api.post('/livraisons', (req, res) => {
+  const user = getAuthUser(req);
+  const payload = sanitizeCrudPayload(req.body);
+  const statut = normalizeDeliveryStatus(payload.statut || 'en_attente');
+  const id = nextId(state.livraisons);
+  const now = new Date().toISOString();
+  const created: Record<string, any> = {
+    ...payload,
+    id,
+    reference: payload.reference || `LIV-2026-${String(id).padStart(3, '0')}`,
+    statut,
+    suivis: [
+      {
+        id: 1,
+        livraison_id: id,
+        statut,
+        commentaire: 'Livraison créée.',
+        localisation_lat: null,
+        localisation_lng: null,
+        date_mise_a_jour: now,
+      },
+    ],
+    tenant_id: user?.tenant_id ?? 1,
+    created_at: now,
+  };
+  state.livraisons.unshift(created);
+  res.status(201).json(enrichDelivery(created, state.livreurs, state.vehicules, state.itineraires));
+});
+
+api.put('/livraisons/:id', (req, res) => {
+  const item = findScopedItem(state.livraisons, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Livraison introuvable.' });
+  const payload = sanitizeCrudPayload(req.body);
+  if (payload.statut !== undefined && !ALLOWED_DELIVERY_STATUSES.has(String(payload.statut).toLowerCase())) {
+    return res.status(400).json({ message: 'Statut de livraison invalide.' });
+  }
+  const idx = state.livraisons.findIndex((l) => l.id === item.id);
+  const updated = {
+    ...item,
+    ...payload,
+    nom_destinataire: payload.nom_destinataire ?? payload.client_nom ?? item.nom_destinataire,
+    client_nom: payload.nom_destinataire ?? payload.client_nom ?? item.client_nom,
+    adresse_livraison: payload.adresse_livraison ?? payload.adresse ?? item.adresse_livraison,
+    adresse: payload.adresse_livraison ?? payload.adresse ?? item.adresse,
+    date_livraison_prevue: payload.date_livraison_prevue ?? payload.date_prevue ?? item.date_livraison_prevue,
+    date_prevue: payload.date_livraison_prevue ?? payload.date_prevue ?? item.date_prevue,
+    statut: payload.statut ? normalizeDeliveryStatus(payload.statut) : item.statut,
+    updated_at: new Date().toISOString(),
+  };
+  state.livraisons[idx] = updated;
+  res.json(enrichDelivery(updated, state.livreurs, state.vehicules, state.itineraires));
+});
+
+api.delete('/livraisons/:id', (req, res) => {
+  const item = findScopedItem(state.livraisons, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Livraison introuvable.' });
+  const idx = state.livraisons.findIndex((l) => l.id === item.id);
+  const [removed] = state.livraisons.splice(idx, 1);
+  res.json({ deleted: true, item: removed });
+});
+
+api.get('/livraisons/:id/suivis', (req, res) => {
+  const item = findScopedItem(state.livraisons, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Livraison introuvable.' });
+  const suivis = Array.isArray(item.suivis) ? item.suivis : [];
+  res.json({ suivis, items: suivis });
+});
+
+api.post('/livraisons/:id/suivi', (req, res) => {
+  const item = findScopedItem(state.livraisons, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Livraison introuvable.' });
+  const rawStatus = String(req.body?.statut || '').trim().toLowerCase();
+  if (!ALLOWED_DELIVERY_STATUSES.has(rawStatus)) {
+    return res.status(400).json({ message: 'Statut de suivi invalide.' });
+  }
+  const statut = normalizeDeliveryStatus(rawStatus);
+  const lat = req.body?.localisation_lat !== null && req.body?.localisation_lat !== '' && req.body?.localisation_lat !== undefined
+    ? Number(req.body.localisation_lat)
+    : null;
+  const lng = req.body?.localisation_lng !== null && req.body?.localisation_lng !== '' && req.body?.localisation_lng !== undefined
+    ? Number(req.body.localisation_lng)
+    : null;
+  if ((lat !== null && Number.isNaN(lat)) || (lng !== null && Number.isNaN(lng))) {
+    return res.status(400).json({ message: 'Coordonnées GPS invalides.' });
+  }
+  if (!Array.isArray(item.suivis)) item.suivis = [];
+  const entry = {
+    id: nextId(item.suivis),
+    livraison_id: item.id,
+    statut,
+    commentaire: String(req.body?.commentaire || '').trim().slice(0, 500),
+    localisation_lat: lat,
+    localisation_lng: lng,
+    date_mise_a_jour: new Date().toISOString(),
+  };
+  item.suivis.push(entry);
+  item.statut = statut;
+  item.updated_at = entry.date_mise_a_jour;
+  res.status(201).json({
+    suivi: entry,
+    livraison: enrichDelivery(item, state.livreurs, state.vehicules, state.itineraires),
+  });
+});
+
+api.post('/livraisons/:id/avancer', (req, res) => {
+  const item = findScopedItem(state.livraisons, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Livraison introuvable.' });
+  const next = nextDeliveryStatus(item.statut);
+  if (!next) {
+    return res.status(409).json({ message: 'Cette livraison ne peut plus avancer de statut.' });
+  }
+  if (!Array.isArray(item.suivis)) item.suivis = [];
+  const now = new Date().toISOString();
+  const entry = {
+    id: nextId(item.suivis),
+    livraison_id: item.id,
+    statut: next,
+    commentaire: `Statut avancé vers « ${next} ».`,
+    localisation_lat: null,
+    localisation_lng: null,
+    date_mise_a_jour: now,
+  };
+  item.suivis.push(entry);
+  item.statut = next;
+  item.updated_at = now;
+  res.json({
+    livraison: enrichDelivery(item, state.livreurs, state.vehicules, state.itineraires),
+    suivi: entry,
+  });
+});
+
+api.post('/livraisons/:id/statut', (req, res) => {
+  const item = findScopedItem(state.livraisons, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Livraison introuvable.' });
+  const rawStatus = String(req.body?.statut || '').trim().toLowerCase();
+  if (!ALLOWED_DELIVERY_STATUSES.has(rawStatus)) {
+    return res.status(400).json({ message: 'Statut de livraison invalide.' });
+  }
+  const statut = normalizeDeliveryStatus(rawStatus);
+  item.statut = statut;
+  item.updated_at = new Date().toISOString();
+  res.json({ livraison: enrichDelivery(item, state.livreurs, state.vehicules, state.itineraires) });
+});
+
+api.post('/livraisons/:id/assigner', (req, res) => {
+  const item = findScopedItem(state.livraisons, req.params.id, getAuthUser(req));
+  if (!item) return res.status(404).json({ message: 'Livraison introuvable.' });
+  if (req.body?.livreur_id !== undefined) item.livreur_id = req.body.livreur_id ? Number(req.body.livreur_id) : null;
+  if (req.body?.vehicule_id !== undefined) item.vehicule_id = req.body.vehicule_id ? Number(req.body.vehicule_id) : null;
+  if (req.body?.itineraire_id !== undefined) item.itineraire_id = req.body.itineraire_id ? Number(req.body.itineraire_id) : null;
+  item.updated_at = new Date().toISOString();
+  res.json({ livraison: enrichDelivery(item, state.livreurs, state.vehicules, state.itineraires) });
+});
 mountCrud('/employes', 'employes', 'employes', () => ({ statut: 'actif', tenant_id: 1 }));
 mountCrud('/presences', 'presences', 'presences', () => ({ tenant_id: 1 }));
 mountCrud('/conges', 'conges', 'conges', () => ({ statut: 'en_attente', tenant_id: 1 }));
@@ -803,8 +1359,106 @@ mountCrud('/salaires', 'salaires', 'salaires', () => ({ tenant_id: 1 }));
 mountCrud('/primes', 'primes', 'primes', () => ({ tenant_id: 1 }));
 mountCrud('/stagiaires', 'stagiaires', 'stagiaires', () => ({ tenant_id: 1 }));
 mountCrud('/comptes', 'comptes', 'comptes', () => ({ solde: 0, tenant_id: 1 }));
+
+api.get('/ecritures/journal', (_req, res) => {
+  let running = 0;
+  let totalDebit = 0;
+  let totalCredit = 0;
+  const comptesMap = new Map<string, { compte_id: number; numero: string; nom: string; debit: number; credit: number; solde: number }>();
+  for (const c of state.comptes) {
+    const num = String(c.numero || c.code || c.id);
+    comptesMap.set(num, {
+      compte_id: Number(c.id),
+      numero: num,
+      nom: c.nom || c.libelle || `Compte ${num}`,
+      debit: 0,
+      credit: 0,
+      solde: 0,
+    });
+  }
+  const ecritures = state.ecritures.map((ec, idx) => {
+    const debit = Number(ec.montant_debit ?? ec.montant ?? 0);
+    const credit = Number(ec.montant_credit ?? ec.montant ?? 0);
+    totalDebit += debit;
+    totalCredit += credit;
+    running += debit - credit;
+    const compteNum = String(ec.compte_numero || ec.compte_debit || '512');
+    const entry = comptesMap.get(compteNum);
+    if (entry) {
+      entry.debit += debit;
+      entry.credit += credit;
+      entry.solde = entry.debit - entry.credit;
+    }
+    return {
+      ...ec,
+      id: ec.id ?? idx + 1,
+      compte_numero: compteNum,
+      compte_nom: entry?.nom || ec.compte_nom || compteNum,
+      montant_debit: debit,
+      montant_credit: credit,
+      statut: ec.statut || 'validee',
+      solde_courant: running,
+    };
+  });
+  res.json({
+    total_debit: totalDebit,
+    total_credit: totalCredit,
+    ecritures,
+    comptes_resume: Array.from(comptesMap.values()),
+  });
+});
+
+api.post('/ecritures/:id/valider', (req, res) => {
+  const item = state.ecritures.find((e) => String(e.id) === req.params.id);
+  if (!item) return res.status(404).json({ message: 'Écriture introuvable.' });
+  item.statut = 'validee';
+  res.json({ ecriture: item });
+});
+
 mountCrud('/ecritures', 'ecritures', 'ecritures', () => ({ date: new Date().toISOString(), tenant_id: 1 }));
+
+api.get('/tresorerie/solde', (_req, res) => {
+  let totalEntrees = 0;
+  let totalSorties = 0;
+  for (const t of state.tresorerie) {
+    const m = Number(t.montant) || 0;
+    if (t.type_operation === 'sortie') totalSorties += m;
+    else totalEntrees += m;
+  }
+  const baseSolde = state.comptes
+    .filter((c) => String(c.classe) === '5')
+    .reduce((sum, c) => sum + (Number(c.solde) || 0), 0);
+  res.json({
+    solde: baseSolde + totalEntrees - totalSorties,
+    total_entrees: totalEntrees,
+    total_sorties: totalSorties,
+  });
+});
+
 mountCrud('/tresorerie', 'tresorerie', 'tresorerie', () => ({ tenant_id: 1 }));
+
+api.get('/resultats', (_req, res) => {
+  const details = state.comptes
+    .filter((c) => c.type === 'produit' || c.type === 'charge' || c.type_compte === 'produit' || c.type_compte === 'charge')
+    .map((c) => ({
+      compte_id: Number(c.id),
+      numero: String(c.numero || c.code || c.id),
+      nom: c.nom || c.libelle || '',
+      type_compte: c.type_compte || c.type,
+      montant: Number(c.solde) || 0,
+    }));
+  const totalProduits = details.filter((d) => d.type_compte === 'produit').reduce((s, d) => s + d.montant, 0);
+  const totalCharges = details.filter((d) => d.type_compte === 'charge').reduce((s, d) => s + d.montant, 0);
+  const periode = new Date().toISOString().slice(0, 7);
+  res.json({
+    total_produits: totalProduits,
+    total_charges: totalCharges,
+    resultat_net: totalProduits - totalCharges,
+    par_periode: [{ periode, produits: totalProduits, charges: totalCharges, resultat: totalProduits - totalCharges }],
+    details,
+  });
+});
+
 mountCrud('/commandes-achat', 'commandesAchat', 'commandes', () => ({ statut: 'brouillon', tenant_id: 1 }));
 mountCrud('/receptions', 'receptions', 'receptions', () => ({ tenant_id: 1 }));
 mountCrud('/devis', 'devis', 'devis', () => ({ statut: 'brouillon', tenant_id: 1 }));
@@ -812,6 +1466,35 @@ mountCrud('/bons-livraison', 'bonsLivraison', 'bons_livraison', () => ({ tenant_
 mountCrud('/avoirs', 'avoirs', 'avoirs', () => ({ tenant_id: 1 }));
 mountCrud('/documents', 'documents', 'documents', () => ({ tenant_id: 1 }));
 mountCrud('/modeles-documents', 'modelesDocuments', 'modeles', () => ({ tenant_id: 1 }));
+
+api.get('/roles/presets', (_req, res) => {
+  const permIdByCode = new Map(ALL_PERMISSIONS.map((code, i) => [code, i + 1]));
+  const resolveIds = (patterns: string[]) => {
+    if (patterns.includes('*')) return ALL_PERMISSIONS.map((_, i) => i + 1);
+    const ids = new Set<number>();
+    for (const pattern of patterns) {
+      if (pattern.endsWith('.*')) {
+        const prefix = pattern.slice(0, -1);
+        for (const [code, id] of permIdByCode.entries()) {
+          if (code.startsWith(prefix)) ids.add(id);
+        }
+      } else {
+        const id = permIdByCode.get(pattern);
+        if (id) ids.add(id);
+      }
+    }
+    return Array.from(ids);
+  };
+  res.json({
+    presets: state.roles.map((r) => ({
+      name: r.name,
+      label: r.label || r.name,
+      description: r.description || '',
+      permission_ids: resolveIds(Array.isArray(r.permissions) ? r.permissions : []),
+    })),
+  });
+});
+
 mountCrud('/roles', 'roles', 'roles', () => ({ permissions: [], tenant_id: 1 }));
 const handleReadAllNotifications = (_req: Request, res: Response) => {
   for (const n of state.notifications) {
@@ -837,14 +1520,6 @@ api.put('/notifications/:id/read', handleReadNotification);
 api.patch('/notifications/:id/read', handleReadNotification);
 
 mountCrud('/notifications', 'notifications', 'notifications', () => ({ read: false, is_active: true }));
-
-api.get('/livraisons/stats', (_req, res) => {
-  res.json({
-    total: state.livraisons.length,
-    en_cours: state.livraisons.filter((l) => l.statut === 'en_cours').length,
-    livrees: state.livraisons.filter((l) => l.statut === 'livree').length,
-  });
-});
 
 api.get('/entrepots/stocks', (_req, res) => {
   const stocks = state.products.map((p) => ({

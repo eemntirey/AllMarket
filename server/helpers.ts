@@ -163,3 +163,136 @@ export function computeDashboardMetrics(params: {
     creances_total: receivablesTotal,
   };
 }
+
+export const DELIVERY_STATUS_FLOW = ['en_attente', 'chargee', 'en_route', 'livree'] as const;
+
+export const ALLOWED_DELIVERY_STATUSES = new Set<string>([
+  ...DELIVERY_STATUS_FLOW,
+  'en_cours',
+  'retournee',
+  'echec',
+]);
+
+export const ALLOWED_DRIVER_STATUSES = new Set<string>([
+  'actif',
+  'disponible',
+  'en_cours',
+  'en_mission',
+  'en_conges',
+  'inactif',
+]);
+
+export function normalizeDeliveryStatus(status?: string): string {
+  const s = String(status || '').trim().toLowerCase();
+  if (s === 'en_cours') return 'en_route';
+  return ALLOWED_DELIVERY_STATUSES.has(s) ? s : 'en_attente';
+}
+
+export function nextDeliveryStatus(current?: string): string | null {
+  const normalized = normalizeDeliveryStatus(current);
+  const idx = DELIVERY_STATUS_FLOW.indexOf(normalized as (typeof DELIVERY_STATUS_FLOW)[number]);
+  if (idx === -1 || idx >= DELIVERY_STATUS_FLOW.length - 1) return null;
+  return DELIVERY_STATUS_FLOW[idx + 1];
+}
+
+export function isActiveDeliveryStatus(status?: string): boolean {
+  const s = String(status || '').toLowerCase();
+  return s === 'en_attente' || s === 'chargee' || s === 'en_route' || s === 'en_cours';
+}
+
+export function isActiveDriverStatus(status?: string): boolean {
+  const s = String(status || '').toLowerCase();
+  return s === 'actif' || s === 'disponible' || s === 'en_cours' || s === 'en_mission';
+}
+
+export function validateItineraryDates(dateDepart?: string, dateRetour?: string): { valid: boolean; message?: string } {
+  if (!dateDepart || !dateRetour) return { valid: true };
+  const start = Date.parse(dateDepart);
+  const end = Date.parse(dateRetour);
+  if (Number.isNaN(start) || Number.isNaN(end)) {
+    return { valid: false, message: 'Dates d’itinéraire invalides.' };
+  }
+  if (end < start) {
+    return { valid: false, message: 'La date de retour doit être postérieure à la date de départ.' };
+  }
+  return { valid: true };
+}
+
+export function filterByTenant<T extends Record<string, any>>(
+  list: T[],
+  user?: Pick<UserRecord, 'role' | 'tenant_id'> | null
+): T[] {
+  if (!user) return [];
+  if ((user.role || '').toLowerCase() === 'super_admin') return list;
+  if (user.tenant_id == null) return list;
+  return list.filter((item) => item.tenant_id == null || String(item.tenant_id) === String(user.tenant_id));
+}
+
+export function enrichDriver(driver: Record<string, any>) {
+  const fullName = `${driver.prenom || ''} ${driver.nom || ''}`.trim() || driver.nom_complet || `Livreur #${driver.id}`;
+  return {
+    ...driver,
+    nom_complet: driver.nom_complet || fullName,
+    numero_permis: driver.numero_permis || '',
+    utilisateur_id: driver.utilisateur_id ?? null,
+  };
+}
+
+export function enrichVehicle(vehicle: Record<string, any>) {
+  const plate = vehicle.plaque_immatriculation || vehicle.immatriculation || '';
+  const charge = vehicle.capacite_charge ?? vehicle.capacite_kg ?? null;
+  return {
+    ...vehicle,
+    plaque_immatriculation: plate,
+    immatriculation: plate,
+    capacite_charge: charge,
+    capacite_kg: charge,
+    capacite_volume: vehicle.capacite_volume ?? null,
+  };
+}
+
+export function enrichItinerary(
+  itinerary: Record<string, any>,
+  livreurs: Array<Record<string, any>>,
+  vehicules: Array<Record<string, any>>
+) {
+  const driver = livreurs.find((l) => String(l.id) === String(itinerary.livreur_id));
+  const vehicle = vehicules.find((v) => String(v.id) === String(itinerary.vehicule_id));
+  const enrichedDriver = driver ? enrichDriver(driver) : null;
+  const enrichedVehicle = vehicle ? enrichVehicle(vehicle) : null;
+  return {
+    ...itinerary,
+    livreur_nom: itinerary.livreur_nom || enrichedDriver?.nom_complet || '',
+    vehicule_plaque: itinerary.vehicule_plaque || enrichedVehicle?.plaque_immatriculation || '',
+  };
+}
+
+export function enrichDelivery(
+  delivery: Record<string, any>,
+  livreurs: Array<Record<string, any>>,
+  vehicules: Array<Record<string, any>>,
+  itineraires: Array<Record<string, any>>
+) {
+  const driver = livreurs.find((l) => String(l.id) === String(delivery.livreur_id));
+  const vehicle = vehicules.find((v) => String(v.id) === String(delivery.vehicule_id));
+  const itinerary = itineraires.find((it) => String(it.id) === String(delivery.itineraire_id));
+  const enrichedDriver = driver ? enrichDriver(driver) : null;
+  const enrichedVehicle = vehicle ? enrichVehicle(vehicle) : null;
+  const nomDestinataire = delivery.nom_destinataire || delivery.client_nom || '';
+  const adresseLivraison = delivery.adresse_livraison || delivery.adresse || '';
+  const datePrevue = delivery.date_livraison_prevue || delivery.date_prevue || '';
+  return {
+    ...delivery,
+    nom_destinataire: nomDestinataire,
+    client_nom: nomDestinataire,
+    adresse_livraison: adresseLivraison,
+    adresse: adresseLivraison,
+    date_livraison_prevue: datePrevue,
+    date_prevue: datePrevue,
+    statut: normalizeDeliveryStatus(delivery.statut),
+    livreur_nom: enrichedDriver?.nom_complet || delivery.livreur_nom || '',
+    vehicule_plaque: enrichedVehicle?.plaque_immatriculation || delivery.vehicule_plaque || '',
+    itineraire_nom: itinerary?.nom || delivery.itineraire_nom || '',
+  };
+}
+

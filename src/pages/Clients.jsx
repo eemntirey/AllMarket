@@ -175,7 +175,9 @@ const Clients = () => {
           <div className="stat-label">Particuliers</div>
         </div>
         <div className="stat-card">
-          <div className="stat-value">{avgPurchases.toFixed(2)} Ar</div>
+          <div className="stat-value">
+            {new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(Math.round(Number(avgPurchases) || 0)).replace(/\u202F/g, ' ')}{'\u00A0'}Ar
+          </div>
           <div className="stat-label">Panier moyen</div>
         </div>
       </div>
@@ -241,7 +243,9 @@ const Clients = () => {
                     <td>{formatPhone(client.telephone)}</td>
                     <td>{formatAddress(client)}</td>
                     <td>{client.total_commandes || 0}</td>
-                    <td>{(client.total_achats || 0).toFixed(2)} Ar</td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      {new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(Math.round(Number(client.total_achats) || 0)).replace(/\u202F/g, ' ')}{'\u00A0'}Ar
+                    </td>
                     <td>
                       <AccessButton
                         permission="client.update"

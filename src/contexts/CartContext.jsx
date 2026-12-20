@@ -16,20 +16,21 @@ export const useCart = () => {
 
 const getItemKey = (produit) => produit.produit_id || produit.id || produit.reference || produit._id;
 
-export const CartProvider = ({ children }) => {
-    const [cart, setCart] = useState([]);
-    const { user } = useAuth();
+const readStoredCart = () => {
+    try {
+        const stored = localStorage.getItem(CART_STORAGE_KEY);
+        if (!stored) return [];
+        const parsed = JSON.parse(stored);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+        console.error('Erreur lecture panier:', e);
+        return [];
+    }
+};
 
-    useEffect(() => {
-        try {
-            const stored = localStorage.getItem(CART_STORAGE_KEY);
-            if (stored) {
-                setCart(JSON.parse(stored));
-            }
-        } catch (e) {
-            console.error('Erreur lecture panier:', e);
-        }
-    }, []);
+export const CartProvider = ({ children }) => {
+    const [cart, setCart] = useState(readStoredCart);
+    useAuth();
 
     useEffect(() => {
         try {
@@ -46,7 +47,7 @@ export const CartProvider = ({ children }) => {
             if (existing) {
                 return prev.map((item) =>
                     getItemKey(item) === key
-                        ? { ...item, quantite: item.quantite + quantite }
+                        ? { ...item, ...produit, quantite: item.quantite + quantite }
                         : item
                 );
             }
@@ -62,7 +63,7 @@ export const CartProvider = ({ children }) => {
     const updateQuantity = useCallback((produit, quantite) => {
         const key = getItemKey(produit);
         if (quantite <= 0) {
-            removeItem(produit);
+            setCart((prev) => prev.filter((item) => getItemKey(item) !== key));
             return;
         }
         setCart((prev) =>

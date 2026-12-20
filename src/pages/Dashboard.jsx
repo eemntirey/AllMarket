@@ -58,11 +58,8 @@ const fadeUp = {
 const DashboardHeader = ({ periodLabel, periodCaption, onExport, onRefresh, loading }) => (
   <header className="dashboard-header">
     <div className="dashboard-header__copy">
-      <p className="dashboard-eyebrow">Vue opérationnelle / {periodCaption}</p>
+      <p className="dashboard-eyebrow">{periodCaption}</p>
       <h1>Tableau de bord</h1>
-      <p className="dashboard-header__description">
-        Une lecture claire de votre activité, du chiffre d’affaires aux opérations à traiter.
-      </p>
     </div>
 
     <div className="dashboard-header__actions">
@@ -119,14 +116,16 @@ const RevenueHero = ({ stats, evolution, trendPercentage, shouldReduceMotion }) 
           <p className="dashboard-revenue-hero__amount">{formatCurrency(stats.revenue)}</p>
           <p className="dashboard-revenue-hero__trend">
             {trendPercentage === null ? (
-              <span className="dashboard-trend dashboard-trend--muted">Pas de comparaison</span>
+              <span className="dashboard-trend dashboard-trend--muted">Période en cours</span>
             ) : (
-              <span className={`dashboard-trend${trendPercentage >= 0 ? '' : ' dashboard-trend--negative'}`}>
-                <i className={`ti ${trendPercentage >= 0 ? 'ti-trending-up' : 'ti-trending-down'}`} aria-hidden="true" />
-                {formatTrendLabel(trendPercentage)}
-              </span>
+              <>
+                <span className={`dashboard-trend${trendPercentage >= 0 ? '' : ' dashboard-trend--negative'}`}>
+                  <i className={`ti ${trendPercentage >= 0 ? 'ti-trending-up' : 'ti-trending-down'}`} aria-hidden="true" />
+                  {formatTrendLabel(trendPercentage)}
+                </span>
+                <span>vs période précédente</span>
+              </>
             )}
-            <span>{trendPercentage === null ? 'sur la période chargée' : 'vs période précédente'}</span>
           </p>
         </div>
 
@@ -145,16 +144,13 @@ const RevenueHero = ({ stats, evolution, trendPercentage, shouldReduceMotion }) 
 };
 
 const KpiCell = ({ icon, label, value, note, critical }) => (
-  <div className="dashboard-kpi-cell">
+  <div className={`dashboard-kpi-cell${critical ? ' is-critical' : ''}`}>
     <span className="dashboard-kpi-cell__label">
       <i className={`ti ${icon}`} aria-hidden="true" />
       {label}
     </span>
     <div>
-      <p className="dashboard-kpi-cell__value">
-        {critical && <span className="dashboard-kpi-cell__critical-dot" aria-hidden="true" />}
-        {value}
-      </p>
+      <p className="dashboard-kpi-cell__value">{value}</p>
       <p className="dashboard-kpi-cell__note">{note}</p>
     </div>
   </div>
@@ -176,16 +172,16 @@ const KpiStrip = ({ stats }) => (
     />
     <KpiCell
       icon="ti-shopping-cart"
-      label="Ventes aujourd’hui"
+      label="Ventes du jour"
       value={formatNumber(stats.salesToday)}
-      note={stats.todayRevenue === null ? 'Montant non disponible' : `${formatCurrency(stats.todayRevenue)} générés`}
+      note={stats.todayRevenue === null ? '—' : formatCurrency(stats.todayRevenue)}
     />
     <KpiCell
       icon="ti-alert-circle"
       label="Alertes stock"
       value={formatNumber(stats.stockAlerts)}
       note={stats.criticalStockAlerts === null
-        ? 'Détail indisponible'
+        ? '—'
         : `${formatNumber(stats.criticalStockAlerts)} critique${stats.criticalStockAlerts > 1 ? 's' : ''}`}
       critical={stats.stockAlerts > 0}
     />
@@ -603,25 +599,6 @@ const Dashboard = () => {
             </div>
           )}
 
-          <motion.section
-              className="dashboard-panel dashboard-subscription-widget"
-              initial={shouldReduceMotion ? false : 'hidden'}
-              animate="visible"
-              variants={fadeUp}
-              transition={{ duration: 0.35 }}
-              aria-label="Accès libre"
-            >
-              <div className="dashboard-subscription-widget__header">
-                <div>
-                  <p className="dashboard-overline dashboard-overline--dark">Accès libre</p>
-                  <h2>Aucun abonnement requis</h2>
-                </div>
-              </div>
-              <p style={{ color: 'var(--color-text-secondary)', marginBottom: '16px' }}>
-                Tous les modules et fonctionnalités sont accessibles sans limite d'abonnement.
-              </p>
-            </motion.section>
-
           <section className="dashboard-overview" aria-label="Vue synthétique">
             <RevenueHero
               stats={dashboardState.stats}
@@ -645,16 +622,6 @@ const Dashboard = () => {
           </section>
         </div>
       </main>
-
-      <Link className="dashboard-assistant" to="/ai" aria-label="Ouvrir l’assistant IA" title="Assistant IA">
-        <i className="ti ti-sparkles" aria-hidden="true" />
-        <span className="dashboard-assistant__stars" aria-hidden="true">
-          <i className="ti ti-star-filled" />
-          <i className="ti ti-star-filled" />
-          <i className="ti ti-star-filled" />
-        </span>
-        <span className="dashboard-assistant__label" aria-hidden="true">IA</span>
-      </Link>
     </div>
   );
 };

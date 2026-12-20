@@ -86,7 +86,7 @@ export function useRealtime(options = {}) {
 
     let stopped = false;
 
-    const handleLogout = () => {
+    const stopPolling = () => {
       stopped = true;
       setConnected(false);
       if (intervalRef.current) {
@@ -94,20 +94,6 @@ export function useRealtime(options = {}) {
         intervalRef.current = null;
       }
     };
-
-    // A1 : web — vérifier la présence d'un utilisateur en session (cookies HttpOnly).
-    // Electron — exiger le token (secureStore).
-    const token = tokenStore.getAccessToken();
-    const isElectron = !!(typeof window !== 'undefined' && window.electron && window.electron.secureStore);
-    const hasSession = isElectron ? !!token : !!tokenStore.getUser();
-    if (!hasSession) {
-      setConnected(false);
-      return () => {
-        window.removeEventListener('auth:logout', handleLogout);
-      };
-    }
-
-    window.addEventListener('auth:logout', handleLogout);
 
     const poll = async () => {
       if (stopped) return;
@@ -123,21 +109,30 @@ export function useRealtime(options = {}) {
       } catch (err) {
         setConnected(false);
         if (err?.response?.status === 401 || err?.response?.status === 403) {
-          handleLogout();
+          stopPolling();
         }
       }
     };
 
-    poll();
-    intervalRef.current = setInterval(poll, pollInterval);
+    const startPolling = () => {
+      if (intervalRef.current) return;
+      stopped = false;
+      poll();
+      intervalRef.current = setInterval(poll, pollInterval);
+    };
+
+    const isElectron = !!(typeof window !== 'undefined' && window.electron && window.electron.secureStore);
+    if (isElectron && tokenStore.getAccessToken()) {
+      startPolling();
+    }
+
+    window.addEventListener('auth:login', startPolling);
+    window.addEventListener('auth:logout', stopPolling);
 
     return () => {
-      stopped = true;
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-        intervalRef.current = null;
-      }
-      window.removeEventListener('auth:logout', handleLogout);
+      stopPolling();
+      window.removeEventListener('auth:login', startPolling);
+      window.removeEventListener('auth:logout', stopPolling);
     };
   }, [processEvent, pollInterval]);
 

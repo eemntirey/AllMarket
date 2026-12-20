@@ -4,6 +4,8 @@
   display: flex;
   flex-direction: column;
   border: 1px solid var(--erp-line);
+  border-radius: 12px;
+  overflow: hidden;
   background: var(--erp-white);
   min-width: 0;
 }
@@ -49,28 +51,31 @@ body.dt-resizing-cursor {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 6px 11px;
   background: var(--erp-white);
   border: 1px solid var(--erp-line);
-  border-radius: 0;
+  border-radius: 8px;
   font-family: var(--erp-body-font);
   font-size: 12px;
   font-weight: 600;
   color: var(--erp-onyx);
   cursor: pointer;
-  transition: border-color 180ms ease, color 180ms ease;
+  transition: border-color 150ms ease, background-color 150ms ease;
 }
 
 .dt-toolbar-btn:hover {
-  border-color: var(--erp-gold);
+  border-color: var(--erp-line-strong);
+  background: var(--erp-paper);
 }
 
 .dt-toolbar-badge {
   padding: 1px 6px;
-  background: var(--erp-gold);
-  color: var(--erp-onyx);
+  border-radius: 5px;
+  background: #121417;
+  color: #ffffff;
   font-size: 10px;
-  font-weight: 800;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .dt-column-menu {

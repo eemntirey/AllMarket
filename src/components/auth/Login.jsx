@@ -81,16 +81,13 @@ const Login = () => {
         >
           <div className="auth-login__form-container">
             <div className="auth-login__form-header">
-              <span>Accès sécurisé</span>
               <Link to="/" className="auth-login__back-link">
-                Retour à l’accueil
+                <i className="ti ti-arrow-left" aria-hidden="true" />
+                Retour
               </Link>
             </div>
 
             <div className="auth-login__form-intro">
-              <p className="auth-login__eyebrow auth-login__eyebrow--light">
-                Votre espace de travail
-              </p>
               <h2 id="auth-login-form-title">Connexion</h2>
               <p>{subtitle}</p>
             </div>
@@ -101,13 +98,13 @@ const Login = () => {
               noValidate
             >
               <div className="auth-login__field">
-                <label htmlFor="login-email">Adresse email</label>
+                <label htmlFor="login-email">Email</label>
                 <div className="auth-login__input-wrap">
                   <i className="ti ti-mail" aria-hidden="true" />
                   <input
                     id="login-email"
                     type="email"
-                    placeholder="nom@entreprise.fr"
+                    placeholder="nom@entreprise.mg"
                     autoComplete="email"
                     aria-invalid={Boolean(errors.email)}
                     aria-describedby={errors.email ? 'login-email-error' : undefined}
@@ -125,7 +122,7 @@ const Login = () => {
                 <div className="auth-login__field-label-row">
                   <label htmlFor="login-password">Mot de passe</label>
                   <Link to="/forgot-password" className="auth-login__inline-link">
-                    Mot de passe oublié ?
+                    Oublié ?
                   </Link>
                 </div>
                 <div className="auth-login__input-wrap">
@@ -133,7 +130,7 @@ const Login = () => {
                   <input
                     id="login-password"
                     type={showPassword ? 'text' : 'password'}
-                    placeholder="Votre mot de passe"
+                    placeholder="••••••••"
                     autoComplete="current-password"
                     aria-invalid={Boolean(errors.password)}
                     aria-describedby={errors.password ? 'login-password-error' : undefined}
@@ -161,7 +158,7 @@ const Login = () => {
 
               <label className="auth-login__remember">
                 <input type="checkbox" id="login-remember" />
-                <span>Se souvenir de moi</span>
+                <span>Rester connecté</span>
               </label>
 
               <button
@@ -176,52 +173,22 @@ const Login = () => {
                     <span>Connexion...</span>
                   </>
                 ) : (
-                  <>
-                    <span>{submitLabel}</span>
-                    <i className="ti ti-arrow-up-right" aria-hidden="true" />
-                  </>
+                  <span>{submitLabel}</span>
                 )}
               </button>
             </form>
-
-            <div className="auth-login__divider" aria-hidden="true">
-              <span />
-              <span>ou</span>
-              <span />
-            </div>
-
-            <div className="auth-login__social-actions" aria-label="Autres méthodes de connexion">
-              <button
-                type="button"
-                className="auth-login__social-button"
-                disabled
-                title="Connexion Google bientôt disponible"
-                style={{ opacity: 0.55, cursor: 'not-allowed' }}
-              >
-                <span aria-hidden="true">G</span>
-                Google (bientôt)
-              </button>
-              <button
-                type="button"
-                className="auth-login__social-button"
-                disabled
-                title="Connexion Microsoft bientôt disponible"
-                style={{ opacity: 0.55, cursor: 'not-allowed' }}
-              >
-                <span aria-hidden="true">M</span>
-                Microsoft (bientôt)
-              </button>
-            </div>
 
             <p className="auth-login__register-prompt">
               Pas encore de compte ?{' '}
               <Link to="/register">Créer un compte</Link>
             </p>
 
-            <p className="auth-login__security">
-              <i className="ti ti-shield-check" aria-hidden="true" />
-              Connexion protégée par JWT &amp; SSL
-            </p>
+            <div className="auth-login__demo">
+              <strong>Comptes de démonstration</strong> · Mot de passe : <code>password123</code>
+              <div>
+                <code>admin@mihaja.mg</code> · <code>client@mihaja.mg</code> · <code>superadmin@mihaja.mg</code>
+              </div>
+            </div>
           </div>
         </section>
       </main>

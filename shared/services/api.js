@@ -362,6 +362,9 @@ export const publicCatalogueService = {
     getCommandePapiStatus: (ref) =>
         publicApi.get(`/public/commandes/${ref}/papi-status`),
 
+    confirmCommandePapiPayment: (ref, data) =>
+        publicApi.post(`/public/commandes/${ref}/papi-confirm`, data),
+
     createRfq: (data) =>
         publicApi.post('/public/rfq', data),
 };

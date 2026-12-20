@@ -205,14 +205,16 @@ export const findNavItem = (pathname) =>
 // Construit un fil d'Ariane cliquable à partir de l'URL.
 export const buildBreadcrumb = (pathname, isAuthenticated = true) => {
   const segments = pathname.split('/').filter(Boolean);
-  const crumbs = isAuthenticated
-    ? [{ label: 'Accueil', to: '/dashboard' }]
-    : [{ label: 'Connexion', to: '/login' }];
-
   const root = segments[0] ? `/${segments[0]}` : (isAuthenticated ? '/dashboard' : '/login');
   const navItem = NAV_ITEMS.find((item) => item.path === root);
 
-  if (navItem) {
+  const crumbs = isAuthenticated
+    ? (root === '/dashboard'
+        ? [{ label: 'Tableau de bord', to: '/dashboard' }]
+        : [{ label: 'Tableau de bord', to: '/dashboard' }])
+    : [{ label: 'Connexion', to: '/login' }];
+
+  if (navItem && !(isAuthenticated && navItem.path === '/dashboard')) {
     crumbs.push({ label: navItem.label, to: navItem.path });
   }
 

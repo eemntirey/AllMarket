@@ -8,7 +8,49 @@ import { useCart } from '../contexts/CartContext';
 import MarketplaceHome from './MarketplaceHome';
 import './Pages.css';
 
+const ORDER_STATUS_META = {
+  en_attente: { label: 'En attente', tone: 'warning', icon: 'ti-clock' },
+  confirmee: { label: 'Confirmée', tone: 'info', icon: 'ti-circle-check' },
+  en_livraison: { label: 'En livraison', tone: 'success', icon: 'ti-truck-delivery' },
+  livree: { label: 'Livrée', tone: 'success', icon: 'ti-package-export' },
+  payee: { label: 'Payée', tone: 'success', icon: 'ti-circle-check' },
+  annulee: { label: 'Annulée', tone: 'warning', icon: 'ti-alert-triangle' },
+};
+
+const ORDER_PAYMENT_LABELS = {
+  livraison: 'Paiement à la livraison',
+  mvola: 'MVola',
+  orange_money: 'Orange Money',
+  airtel_money: 'Airtel Money',
+  bred: 'Carte bancaire',
+  carte_bancaire: 'Carte bancaire',
+};
+
+const PAYMENT_STATUS_LABELS = {
+  paye: 'Payé',
+  en_attente: 'Paiement en attente',
+  a_la_livraison: 'À régler à la livraison',
+};
+
+const formatAr = (value) =>
+  `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 })
+    .format(Math.round(Number(value) || 0))
+    .replace(/\u202F/g, ' ')}\u00A0Ar`;
+
+const formatNotifDate = (iso) => {
+  if (!iso) return '';
+  return new Date(iso).toLocaleString('fr-FR', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
 const getNotifKind = (notif) => {
+  const statusKey = String(notif?.statut || '').toLowerCase();
+  if (ORDER_STATUS_META[statusKey]) return ORDER_STATUS_META[statusKey].tone;
   const text = `${notif?.message || notif || ''}`.toLowerCase();
   if (/(livr|reçu|termin|valid|confirm|expédi|expedi|ok|succès|succes)/.test(text)) return 'success';
   if (/(annul|retard|erreur|échec|echec|relanc|impay|attention|rappel)/.test(text)) return 'warning';
@@ -83,6 +125,7 @@ const Home = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [notifications, setNotifications] = useState([]);
+  const [expandedNotifKey, setExpandedNotifKey] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [showUserCartouche, setShowUserCartouche] = useState(false);
   const [editingName, setEditingName] = useState(false);
@@ -133,15 +176,18 @@ const Home = () => {
         const res = await publicCatalogueService.getMesCommandes();
         const commandes = res.data?.commandes || [];
         setNotifications(commandes.map((c) => ({
-          message: `${c.reference} — ${(c.statut || '').replace('_', ' ')}`,
+          ...c,
+          message: `${c.reference} — ${(ORDER_STATUS_META[c.statut]?.label || c.statut || '').toLowerCase()}`,
           created_at: c.created_at,
           statut: c.statut,
           reference: c.reference,
         })));
+        setExpandedNotifKey(null);
         return;
       }
       const response = await publicCatalogueService.getNotifications(ref);
       setNotifications(response.data?.notifications || response.data || []);
+      setExpandedNotifKey(null);
     } catch (err) {
       console.error('Error fetching notifications:', err);
       const status = err.response?.status;
@@ -265,13 +311,22 @@ const Home = () => {
                                 placeholder="Nom"
                                 className="user-cartouche-input"
                               />
-                              <button
-                                type="button"
-                                className="user-cartouche-save"
-                                onClick={saveName}
-                              >
-                                Enregistrer
-                              </button>
+                              <div className="user-cartouche-edit-actions">
+                                <button
+                                  type="button"
+                                  className="user-cartouche-save"
+                                  onClick={saveName}
+                                >
+                                  Enregistrer
+                                </button>
+                                <button
+                                  type="button"
+                                  className="user-cartouche-cancel"
+                                  onClick={() => setEditingName(false)}
+                                >
+                                  Annuler
+                                </button>
+                              </div>
                             </div>
                           ) : (
                             <>
@@ -282,6 +337,7 @@ const Home = () => {
                                 className="user-cartouche-edit"
                                 onClick={startEditName}
                               >
+                                <i className="ti ti-pencil" aria-hidden="true" />
                                 Modifier mon nom
                               </button>
                             </>
@@ -290,14 +346,17 @@ const Home = () => {
                       </div>
                       <div className="user-cartouche-footer">
                         <Link to="/mes-commandes" className="user-cartouche-orders">
-                          Mes commandes
+                          <i className="ti ti-package" aria-hidden="true" />
+                          <span>Mes commandes</span>
                         </Link>
+                        <div className="user-cartouche-sep" role="separator" />
                         <button
                           type="button"
                           className="user-cartouche-logout"
                           onClick={handleLogout}
                         >
-                          Se déconnecter
+                          <i className="ti ti-logout" aria-hidden="true" />
+                          <span>Se déconnecter</span>
                         </button>
                       </div>
                     </div>
@@ -414,18 +473,174 @@ const Home = () => {
             ) : (
               <ul className="orders-list">
                 {notifications.map((notif, idx) => {
+                  const key = notif.reference || notif.id || idx;
                   const type = getNotifKind(notif);
+                  const statusMeta = ORDER_STATUS_META[String(notif.statut || '').toLowerCase()];
+                  const lines = Array.isArray(notif.lignes) ? notif.lignes : [];
+                  const history = Array.isArray(notif.historique) ? notif.historique : [];
+                  const hasDetails =
+                    lines.length > 0 ||
+                    history.length > 0 ||
+                    Boolean(notif.adresse_livraison) ||
+                    Boolean(notif.mode_paiement) ||
+                    Boolean(notif.tenant_nom);
+                  const isExpanded = expandedNotifKey === key;
+                  const totalAmount = Number(notif.montant_total ?? notif.total_ttc ?? 0);
+                  const primaryProduct = lines[0]
+                    ? `${lines[0].nom} ×${lines[0].quantite}${lines.length > 1 ? ` + ${lines.length - 1} autre${lines.length - 1 > 1 ? 's' : ''}` : ''}`
+                    : null;
+                  const payMethod = notif.mode_paiement
+                    ? ORDER_PAYMENT_LABELS[String(notif.mode_paiement).toLowerCase()] || notif.mode_paiement
+                    : null;
+                  const payStatus = notif.paiement_statut
+                    ? PAYMENT_STATUS_LABELS[notif.paiement_statut] || notif.paiement_statut
+                    : null;
+                  const iconName =
+                    statusMeta?.icon ||
+                    (type === 'success' ? 'ti-circle-check' : type === 'warning' ? 'ti-alert-triangle' : 'ti-bell');
+
                   return (
-                    <li className="orders-list__item" key={idx}>
-                      <span className={`orders-list__status orders-list__status--${type}`} aria-hidden="true">
-                        <i className={`ti ${type === 'success' ? 'ti-circle-check' : type === 'warning' ? 'ti-alert-triangle' : 'ti-bell'}`} />
-                      </span>
-                      <div className="orders-list__body">
-                        <p className="orders-list__primary">{notif.message || notif}</p>
-                        {notif.created_at && (
-                          <p className="orders-list__secondary">{notif.created_at}</p>
+                    <li
+                      className={`orders-list__item${isExpanded ? ' is-expanded' : ''}${hasDetails ? ' is-clickable' : ''}`}
+                      key={key}
+                    >
+                      <button
+                        type="button"
+                        className="orders-list__trigger"
+                        onClick={() => hasDetails && setExpandedNotifKey(isExpanded ? null : key)}
+                        aria-expanded={hasDetails ? isExpanded : undefined}
+                      >
+                        <span className={`orders-list__status orders-list__status--${type}`} aria-hidden="true">
+                          <i className={`ti ${iconName}`} />
+                        </span>
+
+                        <div className="orders-list__body">
+                          <div className="orders-list__top">
+                            <span className="orders-list__primary">
+                              {notif.reference || notif.message || notif}
+                            </span>
+                            {statusMeta && (
+                              <span className={`orders-list__pill orders-list__pill--${statusMeta.tone}`}>
+                                {statusMeta.label}
+                              </span>
+                            )}
+                            {totalAmount > 0 && (
+                              <span className="orders-list__amount">{formatAr(totalAmount)}</span>
+                            )}
+                          </div>
+
+                          {primaryProduct ? (
+                            <p className="orders-list__summary">
+                              {primaryProduct}
+                              {notif.tenant_nom ? ` · ${notif.tenant_nom}` : ''}
+                            </p>
+                          ) : notif.reference ? (
+                            <p className="orders-list__summary">{notif.message}</p>
+                          ) : null}
+
+                          <p className="orders-list__secondary">
+                            {[
+                              formatNotifDate(notif.created_at),
+                              payMethod,
+                              notif.ville,
+                            ].filter(Boolean).join(' · ')}
+                          </p>
+                        </div>
+
+                        {hasDetails && (
+                          <span className="orders-list__chevron" aria-hidden="true">
+                            <span>{isExpanded ? 'Masquer' : 'Détails'}</span>
+                            <i className={`ti ${isExpanded ? 'ti-chevron-up' : 'ti-chevron-down'}`} />
+                          </span>
                         )}
-                      </div>
+                      </button>
+
+                      {hasDetails && isExpanded && (
+                        <div className="orders-list__details">
+                          {lines.length > 0 && (
+                            <div className="orders-detail-block">
+                              <span className="orders-detail-label">Articles commandés</span>
+                              <ul className="orders-detail-lines">
+                                {lines.map((line, lIdx) => (
+                                  <li key={line.produit_id || lIdx}>
+                                    <span className="orders-detail-line__name">
+                                      {line.nom} <small>×{line.quantite}</small>
+                                    </span>
+                                    <span className="orders-detail-line__price">
+                                      {formatAr(line.total ?? (Number(line.prix_unitaire) || 0) * (Number(line.quantite) || 1))}
+                                    </span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+
+                          <dl className="orders-detail-grid">
+                            {notif.tenant_nom && (
+                              <div>
+                                <dt>Vendeur</dt>
+                                <dd>{notif.tenant_nom}</dd>
+                              </div>
+                            )}
+                            {(notif.adresse_livraison || notif.ville) && (
+                              <div>
+                                <dt>Livraison</dt>
+                                <dd>
+                                  {(() => {
+                                    const addr = (notif.adresse_livraison || '').trim();
+                                    const city = (notif.ville || '').trim();
+                                    if (!addr) return city;
+                                    if (!city || addr.toLowerCase().includes(city.toLowerCase())) return addr;
+                                    return `${addr}, ${city}`;
+                                  })()}
+                                </dd>
+                              </div>
+                            )}
+                            {payMethod && (
+                              <div>
+                                <dt>Paiement</dt>
+                                <dd>{payStatus ? `${payMethod} · ${payStatus}` : payMethod}</dd>
+                              </div>
+                            )}
+                            {notif.client_telephone && (
+                              <div>
+                                <dt>Téléphone</dt>
+                                <dd>{notif.client_telephone}</dd>
+                              </div>
+                            )}
+                          </dl>
+
+                          {history.length > 0 && (
+                            <div className="orders-detail-block">
+                              <span className="orders-detail-label">Historique</span>
+                              <ol className="orders-detail-timeline">
+                                {history.map((step, sIdx) => (
+                                  <li key={sIdx}>
+                                    <span className="orders-detail-timeline__dot" aria-hidden="true" />
+                                    <div>
+                                      <p className="orders-detail-timeline__text">{step.commentaire}</p>
+                                      {step.date && (
+                                        <span className="orders-detail-timeline__date">
+                                          {formatNotifDate(step.date)}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </li>
+                                ))}
+                              </ol>
+                            </div>
+                          )}
+
+                          {notif.reference && (
+                            <div className="orders-detail-actions">
+                              <Link to={`/order-tracking/${notif.reference}`} className="orders-detail-link">
+                                <i className="ti ti-map-pin" aria-hidden="true" />
+                                Suivre cette commande
+                              </Link>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </li>
                   );
                 })}
@@ -595,13 +810,9 @@ const Home = () => {
         {/* ── Catalogue (always visible) ── */}
         <section id="catalogue" className="vit-catalogue">
           <div className="vit-section-header">
-            <span className="vit-section-tag">
-              <i className="ti ti-layout-grid" aria-hidden="true" />
-              Catalogue
-            </span>
-            <h2 className="vit-section-title">Nos produits disponibles</h2>
+            <h2 className="vit-section-title">Catalogue produits</h2>
             <p className="vit-section-subtitle">
-              Explorez notre catalogue et découvrez les offres de nos partenaires.
+              {filteredProducts.length} article{filteredProducts.length > 1 ? 's' : ''} disponible{filteredProducts.length > 1 ? 's' : ''}
             </p>
           </div>
 
@@ -662,7 +873,7 @@ const Home = () => {
                         </span>
                       )}
                       <p className="vit-product-card__price">
-                        {Number(product.prix_vente_ht || product.prix || 0).toLocaleString('fr-MG')} Ar
+                        {Number(product.prix_vente_ht || product.prix || 0).toLocaleString('fr-FR').replace(/[\u202f\u00a0]/g, ' ')} Ar
                       </p>
                       {product.description_courte && (
                         <p className="vit-product-card__desc">{product.description_courte}</p>

@@ -6,30 +6,31 @@
 .main-layout[data-theme='dark'] {
   color-scheme: dark;
 
-  --color-background: #0f172a;
-  --color-surface: #1e293b;
-  --color-surface-elevated: #1e293b;
+  --color-background: #0c0e11;
+  --color-surface: #14171c;
+  --color-surface-elevated: #1a1e24;
+  --color-surface-hover: #1a1e24;
 
-  --color-text: #e2e8f0;
-  --color-text-secondary: #94a3b8;
-  --color-text-muted: #64748b;
+  --color-text: #f4f4f2;
+  --color-text-secondary: #9ba3ad;
+  --color-text-muted: #6b7280;
 
-  --color-border: #334155;
-  --color-border-subtle: #334155;
-  --color-border-strong: #475569;
+  --color-border: #252a32;
+  --color-border-subtle: #1f242b;
+  --color-border-strong: #343b46;
 
-  --color-onyx: #e2e8f0;
-  --color-onyx-soft: #334155;
+  --color-onyx: #f4f4f2;
+  --color-onyx-soft: #252a32;
   --color-white: #f8fafc;
-  --color-paper: #1e293b;
-  --color-line: #334155;
-  --color-line-strong: #475569;
-  --color-muted: #94a3b8;
-  --color-subtle: #64748b;
+  --color-paper: #14171c;
+  --color-line: #252a32;
+  --color-line-strong: #343b46;
+  --color-muted: #9ba3ad;
+  --color-subtle: #6b7280;
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25), 0 1px 3px rgba(0, 0, 0, 0.2);
-  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.35), 0 2px 4px rgba(0, 0, 0, 0.2);
-  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.4), 0 4px 12px rgba(0, 0, 0, 0.25);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4), 0 2px 4px rgba(0, 0, 0, 0.3);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.48), 0 4px 12px rgba(0, 0, 0, 0.3);
 }
 
 /* Backward compatibility for existing selectors */
@@ -87,15 +88,15 @@
 }
 
 .main-layout[data-theme='dark'] .btn-primary {
-  background: var(--color-primary);
-  color: var(--color-text-on-primary);
-  border-color: var(--color-primary);
+  background: #f4f4f2;
+  color: #121417;
+  border-color: #f4f4f2;
 }
 
 .main-layout[data-theme='dark'] .btn-primary:hover {
-  background: var(--color-primary-hover);
-  border-color: var(--color-primary-hover);
-  color: var(--color-text-on-primary);
+  background: #e4e4e0;
+  border-color: #e4e4e0;
+  color: #121417;
 }
 
 .main-layout[data-theme='dark'] .btn-secondary,

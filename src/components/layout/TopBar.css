@@ -12,46 +12,46 @@
   gap: var(--space-5);
   height: var(--topbar-height);
   padding: 0 clamp(16px, 2vw, 28px);
-  background-color: var(--color-surface-elevated);
-  backdrop-filter: blur(12px) saturate(180%);
-  -webkit-backdrop-filter: blur(12px) saturate(180%);
+  background-color: var(--color-surface);
+  backdrop-filter: blur(12px) saturate(160%);
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
   border-bottom: 1px solid var(--color-border);
-  box-shadow: var(--shadow-xs);
-  transition: all 0.3s ease;
+  box-shadow: none;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 
 .desktop-layout[data-theme='dark'] .desktop-topbar {
-  background-color: var(--color-surface-elevated);
+  background-color: var(--color-surface);
   border-bottom-color: var(--color-border);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
 }
 
 .desktop-topbar button {
-  border-radius: var(--radius-md);
-  padding: 8px 10px;
+  border-radius: 8px;
+  padding: 7px 9px;
   background-color: transparent;
   border: 1px solid transparent;
   color: var(--color-text-secondary);
   font-weight: var(--weight-medium);
   font-size: var(--text-body-sm);
-  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), transform var(--transition-fast);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
   cursor: pointer;
 }
 
 .desktop-topbar button:hover {
-  background-color: var(--color-primary-soft);
-  border-color: var(--color-primary-border);
+  background-color: var(--color-background);
+  border-color: var(--color-border);
   color: var(--color-text);
-  transform: translateY(-1px);
 }
 
 .desktop-layout[data-theme='dark'] .desktop-topbar button {
-  color: var(--color-text);
+  color: var(--color-text-secondary);
 }
 
 .desktop-layout[data-theme='dark'] .desktop-topbar button:hover {
-  background-color: var(--color-primary-soft);
-  border-color: var(--color-primary-border);
+  background-color: rgba(255, 255, 255, 0.06);
+  border-color: var(--color-border);
+  color: var(--color-text);
 }
 
 .desktop-topbar__left {
@@ -67,7 +67,7 @@
   color: var(--color-text-secondary);
   cursor: pointer;
   padding: var(--space-2);
-  border-radius: var(--radius-md);
+  border-radius: 8px;
   display: inline-flex;
   flex-shrink: 0;
   transition: background-color var(--transition-fast), color var(--transition-fast);
@@ -83,7 +83,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  font-size: var(--text-body);
+  font-size: 13.5px;
   color: var(--color-text-secondary);
   margin-left: var(--space-2);
   min-width: 0;
@@ -102,7 +102,7 @@
 }
 
 .desktop-breadcrumb__item a:hover {
-  color: var(--color-primary);
+  color: var(--color-text);
 }
 
 .desktop-breadcrumb__current {
@@ -167,27 +167,35 @@
 
 .topbar-icon__badge {
   position: absolute;
-  top: 2px;
-  right: 2px;
+  top: 3px;
+  right: 3px;
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
-  background: var(--color-danger);
+  background: #181c22;
   color: #fff;
-  font-size: 9px;
-  font-weight: 800;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   display: grid;
   place-items: center;
-  border-radius: var(--radius-pill);
+  border-radius: 5px;
   line-height: 1;
 }
 
+.desktop-layout[data-theme='dark'] .topbar-icon__badge {
+  background: #e6e8ec;
+  color: #121417;
+}
+
 .topbar-icon--warn .topbar-icon__badge {
-  background: var(--color-warning-text);
+  background: #9a6700;
+  color: #fff;
 }
 
 .topbar-icon--ok .topbar-icon__badge {
-  background: var(--color-success);
+  background: #1f6f4a;
+  color: #fff;
 }
 
 /* Notification dropdown */
