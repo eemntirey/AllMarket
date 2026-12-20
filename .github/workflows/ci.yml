@@ -45,5 +45,22 @@ jobs:
         run: npm run db:migrate
 
       - run: npm run lint
-      - run: npm test
+
+      - name: Run tests
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee test-output.log
+
+      # Logs require authentication, annotations do not: surface the failing
+      # assertions as ::error:: annotations so failures are readable publicly.
+      - name: Report test failures
+        if: failure()
+        run: |
+          if [ -f test-output.log ]; then
+            grep -E "✖|AssertionError|actual:|expected:|Error:|TypeError|ReferenceError" test-output.log \
+              | head -25 \
+              | while IFS= read -r line; do echo "::error::${line}"; done
+          fi
+          exit 0
+
       - run: npm run build
