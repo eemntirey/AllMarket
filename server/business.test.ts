@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import request from 'supertest';
 import { app } from '../server';
 import { closeDatabase } from './database';
+import { state } from './state';
 
 // La session est désormais persistée en MySQL : le pool ouvre des sockets
 // qui, sans fermeture, empêchent le process de se terminer — tous les tests
@@ -284,3 +285,123 @@ test('ai quick views are scoped to the caller tenant', async () => {
       `quick/low-stock contient des produits étrangers:\n${foreignLow.join('\n')}`
     );
   });
+
+// ---------------------------------------------------------------------------
+// Isolation multi-tenant — endpoints comptables (business.routes)
+//
+// Le seed comptable (comptes, écritures, trésorerie) est intégralement en
+// tenant 1 : sans injection, la fuite serait invisible pour un admin tenant 1.
+// On plante des données d'un autre tenant dans l'état, on vérifie qu'aucune
+// réponse n'en porte la trace (comparaison avant/après), puis on nettoie.
+// ---------------------------------------------------------------------------
+
+test('accounting endpoints are scoped to the caller tenant', async () => {
+  const { cookie } = await login('admin@mihaja.mg'); // tenant_id = 1
+
+  // Référence avant injection : les réponses d'un tenant 1 ne doivent pas
+  // bouger quand un autre tenant apparaît dans l'état.
+  const journalBefore = await request(app).get(`${API}/ecritures/journal`).set('Cookie', cookie);
+  const soldeBefore = await request(app).get(`${API}/tresorerie/solde`).set('Cookie', cookie);
+  const resultatsBefore = await request(app).get(`${API}/resultats`).set('Cookie', cookie);
+  assert.equal(journalBefore.status, 200);
+
+  const foreignEcriture = {
+    id: 990001,
+    date: '2026-12-22',
+    libelle: 'Écriture tenant étranger',
+    compte_debit: '512',
+    compte_credit: '701',
+    montant: 424242,
+    tenant_id: 2,
+  };
+  // Compte trésorerie (classe 5) et compte produit : les deux agrégats
+  // custom de business.routes (solde, résultats) lisent state.comptes.
+  const foreignCompteTreso = {
+    id: 990002,
+    code: '998',
+    libelle: 'Compte trésorerie étranger',
+    classe: '5',
+    type: 'actif',
+    solde: 999999,
+    tenant_id: 2,
+  };
+  const foreignCompteProduit = {
+    id: 990003,
+    code: '997',
+    libelle: 'Compte produit étranger',
+    classe: '7',
+    type: 'produit',
+    solde: 555555,
+    tenant_id: 2,
+  };
+  const foreignTreso = {
+    id: 990004,
+    type_operation: 'entree',
+    montant: 777777,
+    tenant_id: 2,
+  };
+  state.ecritures.push(foreignEcriture);
+  state.comptes.push(foreignCompteTreso, foreignCompteProduit);
+  state.tresorerie.push(foreignTreso);
+
+  try {
+    const journal = await request(app).get(`${API}/ecritures/journal`).set('Cookie', cookie);
+    assert.equal(journal.status, 200);
+    assert.equal(
+      journal.body.total_debit,
+      journalBefore.body.total_debit,
+      'total_debit inclut les écritures étrangères'
+    );
+    assert.equal(
+      journal.body.total_credit,
+      journalBefore.body.total_credit,
+      'total_credit inclut les écritures étrangères'
+    );
+    const journalIds = (journal.body.ecritures as Array<{ id: number }>).map((entry) => entry.id);
+    assert.ok(!journalIds.includes(990001), 'le journal contient une écriture étrangère');
+    const compteIds = (journal.body.comptes_resume as Array<{ compte_id: number }>)
+      .map((compte) => compte.compte_id);
+    assert.ok(!compteIds.includes(990002), 'le plan comptable du journal contient un compte étranger');
+    assert.ok(!compteIds.includes(990003), 'le plan comptable du journal contient un compte étranger');
+
+    const solde = await request(app).get(`${API}/tresorerie/solde`).set('Cookie', cookie);
+    assert.equal(solde.status, 200);
+    assert.deepEqual(
+      solde.body,
+      soldeBefore.body,
+      'le solde trésorerie varie avec les mouvements/comptes étrangers'
+    );
+
+    const resultats = await request(app).get(`${API}/resultats`).set('Cookie', cookie);
+    assert.equal(resultats.status, 200);
+    assert.deepEqual(
+      resultats.body,
+      resultatsBefore.body,
+      'les résultats varient avec les comptes étrangers'
+    );
+
+    // Écriture : 404 depuis l'autre tenant (pas de 403 qui confirmerait
+    // l'existence). Le super admin, lui, réussit : preuve que le 404 vient
+    // du scoping et pas d'une route cassée.
+    const denied = await request(app)
+      .post(`${API}/ecritures/990001/valider`)
+      .set('Cookie', cookie);
+    assert.equal(denied.status, 404, 'une écriture étrangère doit répondre 404');
+
+    const superadmin = await login('superadmin@mihaja.mg');
+    const allowed = await request(app)
+      .post(`${API}/ecritures/990001/valider`)
+      .set('Cookie', superadmin.cookie);
+    assert.equal(allowed.status, 200, 'le super admin doit pouvoir valider (contrôle de la route)');
+  } finally {
+    // Nettoyage : ne pas fausser les autres tests partageant l'état.
+    const drop = (list: Array<Record<string, any>>, id: number) => {
+      const index = list.findIndex((item) => item.id === id);
+      if (index >= 0) list.splice(index, 1);
+    };
+    drop(state.ecritures, 990001);
+    drop(state.comptes, 990002);
+    drop(state.comptes, 990003);
+    drop(state.tresorerie, 990004);
+  }
+});

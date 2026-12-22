@@ -1,8 +1,14 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
+import type { UserRecord } from '../seedData';
+import { filterByTenant } from '../helpers';
 import { mountCrud } from './crud.routes';
 import { state } from '../state';
 
 export const businessRoutes = Router();
+
+function getAuthUser(req: Request): UserRecord | undefined {
+  return (req as Request & { authUser?: UserRecord }).authUser;
+}
 
 mountCrud(businessRoutes, '/employes', 'employes', 'employes', () => ({
   statut: 'actif',
@@ -21,12 +27,17 @@ mountCrud(businessRoutes, '/comptes', 'comptes', 'comptes', () => ({
   tenant_id: 1,
 }));
 
-businessRoutes.get('/ecritures/journal', (_req, res) => {
+businessRoutes.get('/ecritures/journal', (req, res) => {
+  // Le journal agrège deux collections : sans scoping, un tenant voyait les
+  // écritures, les totaux débit/crédit et le plan comptable des autres.
+  const user = getAuthUser(req);
+  const scopedComptes = filterByTenant(state.comptes, user);
+  const scopedEcritures = filterByTenant(state.ecritures, user);
   let running = 0;
   let totalDebit = 0;
   let totalCredit = 0;
   const comptesMap = new Map<string, { compte_id: number; numero: string; nom: string; debit: number; credit: number; solde: number }>();
-  for (const account of state.comptes) {
+  for (const account of scopedComptes) {
     const number = String(account.numero || account.code || account.id);
     comptesMap.set(number, {
       compte_id: Number(account.id),
@@ -37,7 +48,7 @@ businessRoutes.get('/ecritures/journal', (_req, res) => {
       solde: 0,
     });
   }
-  const entries = state.ecritures.map((entry, index) => {
+  const entries = scopedEcritures.map((entry, index) => {
     const debit = Number(entry.montant_debit ?? entry.montant ?? 0);
     const credit = Number(entry.montant_credit ?? entry.montant ?? 0);
     totalDebit += debit;
@@ -70,7 +81,10 @@ businessRoutes.get('/ecritures/journal', (_req, res) => {
 });
 
 businessRoutes.post('/ecritures/:id/valider', (req, res) => {
-  const item = state.ecritures.find((entry) => String(entry.id) === req.params.id);
+  // Écriture : la recherche se fait dans le périmètre tenant. Une écriture
+  // d'un autre tenant répond 404 (pas de 403 qui confirmerait son existence).
+  const scoped = filterByTenant(state.ecritures, getAuthUser(req));
+  const item = scoped.find((entry) => String(entry.id) === req.params.id);
   if (!item) return res.status(404).json({ message: 'Écriture introuvable.' });
   item.statut = 'validee';
   res.json({ ecriture: item });
@@ -81,15 +95,19 @@ mountCrud(businessRoutes, '/ecritures', 'ecritures', 'ecritures', () => ({
   tenant_id: 1,
 }));
 
-businessRoutes.get('/tresorerie/solde', (_req, res) => {
+businessRoutes.get('/tresorerie/solde', (req, res) => {
+  // Solde = somme des mouvements + base des comptes classe 5 : les deux
+  // collections sont scopées, sinon le solde inclut la trésorerie des autres.
+  const user = getAuthUser(req);
+  const transactions = filterByTenant(state.tresorerie, user);
   let totalEntrees = 0;
   let totalSorties = 0;
-  for (const transaction of state.tresorerie) {
+  for (const transaction of transactions) {
     const amount = Number(transaction.montant) || 0;
     if (transaction.type_operation === 'sortie') totalSorties += amount;
     else totalEntrees += amount;
   }
-  const baseBalance = state.comptes
+  const baseBalance = filterByTenant(state.comptes, user)
     .filter((account) => String(account.classe) === '5')
     .reduce((sum, account) => sum + (Number(account.solde) || 0), 0);
   res.json({
@@ -101,8 +119,8 @@ businessRoutes.get('/tresorerie/solde', (_req, res) => {
 
 mountCrud(businessRoutes, '/tresorerie', 'tresorerie', 'tresorerie', () => ({ tenant_id: 1 }));
 
-businessRoutes.get('/resultats', (_req, res) => {
-  const details = state.comptes
+businessRoutes.get('/resultats', (req, res) => {
+  const details = filterByTenant(state.comptes, getAuthUser(req))
     .filter((account) =>
       account.type === 'produit' || account.type === 'charge' ||
       account.type_compte === 'produit' || account.type_compte === 'charge'
