@@ -1,23 +1,24 @@
-﻿import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
+import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { getDatabasePool } from '../database';
 import { filterByTenant } from '../helpers';
 import type { UserRecord } from '../seedData';
-import { initialClients, initialInvoices, initialPayments, initialSales } from '../seedData';
+import { initialClients, initialFournisseurs, initialInvoices, initialPayments, initialSales } from '../seedData';
 import { state } from '../state';
 import { isMysqlPersistenceEnabled } from './product.repository';
 
 // ---------------------------------------------------------------------------
-// Phase 2b-3 â€” persistance MySQL des ventes, factures et paiements.
+// Phase 2b-3/2b-4 — persistance MySQL des ventes, factures, paiements,
+// clients et fournisseurs.
 //
-// MÃªme motif que product.repository / order.repository : MySQL est la source
-// de vÃ©ritÃ© quand PRODUCTS_STORAGE='mysql' (production), l'Ã©tat mÃ©moire reste
-// le repli (tests hors ligne, dev sans base). Les formes de rÃ©ponse restent
-// identiques dans les deux modes â€” alias calculÃ©s (total, total_ttc, date),
-// lignes/paiements embarquÃ©s, champs arbitraires conservÃ©s dans `extra`.
+// Même motif que product.repository / order.repository : MySQL est la source
+// de vérité quand PRODUCTS_STORAGE='mysql' (production), l'état mémoire reste
+// le repli (tests hors ligne, dev sans base). Les formes de réponse restent
+// identiques dans les deux modes — alias calculés (total, total_ttc, date),
+// lignes/paiements embarqués, champs arbitraires conservés dans `extra`.
 // ---------------------------------------------------------------------------
 
-// Un enregistrement mÃ©tier complet porte toujours un id (index signature
-// pour le reste) : les rÃ©sumÃ©s et le dashboard consomment { id, montant_ttcâ€¦ }.
+// Un enregistrement métier complet porte toujours un id (index signature
+// pour le reste) : les résumés et le dashboard consomment { id, montant_ttc… }.
 export type CommerceRecord = { id: number; [key: string]: any };
 
 const SALE_COLUMNS = new Set([
@@ -107,8 +108,8 @@ function toNumber(value: unknown): number {
   return Number(value || 0);
 }
 
-// PÃ©rimÃ¨tre tenant reproduisant filterByTenant : super_admin voit tout, un
-// utilisateur sans tenant voit tout, sinon tenant nul ou correspondant â€” et
+// Périmètre tenant reproduisant filterByTenant : super_admin voit tout, un
+// utilisateur sans tenant voit tout, sinon tenant nul ou correspondant — et
 // sans utilisateur, aucune ligne.
 function scopeConditions(user?: UserRecord): { conds: string[]; params: unknown[] } {
   if (!user) return { conds: ['1 = 0'], params: [] };
@@ -126,9 +127,9 @@ async function maxNumericId(table: 'sales' | 'invoices' | 'payments'): Promise<n
 
 type SplitChanges = { values: Record<string, any>; extra: Record<string, any>; children: Record<string, any> };
 
-// SÃ©pare un payload CRUD en colonnes connues, alias calculÃ©s, enfants
-// (lignes/paiements) et champ `extra` â€” un champ inconnu doit Ãªtre conservÃ©
-// et rÃ©affichÃ©, pas perdu (contrat du PATCH gÃ©nÃ©rique : { commentaire }).
+// Sépare un payload CRUD en colonnes connues, alias calculés, enfants
+// (lignes/paiements) et champ `extra` — un champ inconnu doit être conservé
+// et réaffiché, pas perdu (contrat du PATCH générique : { commentaire }).
 function splitChanges(
   changes: Record<string, any>,
   columns: Set<string>,
@@ -161,7 +162,7 @@ function normalizeValue(column: string, value: unknown, dateColumns: Set<string>
 }
 
 async function buildUpdate(
-  table: 'sales' | 'invoices' | 'payments',
+  table: 'sales' | 'invoices' | 'payments' | 'clients' | 'fournisseurs',
   id: number,
   values: Record<string, any>,
   extra: Record<string, any>,
@@ -769,7 +770,7 @@ export async function deletePayment(
 }
 
 // ---------------------------------------------------------------------------
-// Paiements de commande (flux PAPI) â€” publiÃ©s par public.routes.
+// Paiements de commande (flux PAPI) — publiés par public.routes.
 // ---------------------------------------------------------------------------
 
 export type OrderPaymentFields = {
@@ -783,8 +784,8 @@ export type OrderPaymentFields = {
   tenantId?: number | null;
 };
 
-// CrÃ©ation si absente (jamais de mise Ã  jour) : mÃªme sÃ©mantique que le bloc
-// mÃ©moire qu'elle remplace dans papi-payment.
+// Création si absente (jamais de mise à jour) : même sémantique que le bloc
+// mémoire qu'elle remplace dans papi-payment.
 export async function upsertOrderPayment(fields: OrderPaymentFields): Promise<void> {
   if (!isMysqlPersistenceEnabled()) {
     const existing = state.payments.find(
@@ -830,8 +831,8 @@ export async function upsertOrderPayment(fields: OrderPaymentFields): Promise<vo
   );
 }
 
-// Confirmation : bascule le statut du paiement, sans erreur si la rÃ©fÃ©rence
-// est inconnue (comportement du bloc mÃ©moire remplacÃ©).
+// Confirmation : bascule le statut du paiement, sans erreur si la référence
+// est inconnue (comportement du bloc mémoire remplacé).
 export async function confirmOrderPaymentRecord(
   reference: string,
   paidAt: string
@@ -851,11 +852,332 @@ export async function confirmOrderPaymentRecord(
 }
 
 // ---------------------------------------------------------------------------
-// Seed â€” alimente les tables si elles sont vides (clients inclus : FK des
-// ventes). Ã€ appeler aprÃ¨s seedProductsIfEmpty (FK des lignes de vente).
+// Clients (clients) — Phase 2b-4
 // ---------------------------------------------------------------------------
 
-async function countRows(table: 'clients' | 'sales' | 'invoices' | 'payments'): Promise<number> {
+const CLIENT_COLUMNS = new Set([
+  'nom',
+  'email',
+  'telephone',
+  'adresse',
+  'type',
+  'nif',
+  'stat',
+  'total_achats',
+  'is_active',
+]);
+
+function serializeClient(row: Record<string, any>): CommerceRecord {
+  return {
+    id: toNumber(row.id),
+    nom: row.nom ?? '',
+    email: row.email ?? null,
+    telephone: row.telephone ?? null,
+    adresse: row.adresse ?? null,
+    type: row.type ?? 'particulier',
+    nif: row.nif ?? null,
+    stat: row.stat ?? null,
+    total_achats: toNumber(row.total_achats),
+    is_active: Boolean(row.is_active),
+    tenant_id: toNumber(row.tenant_id),
+    created_at: isoDate(row.created_at),
+    updated_at: isoDate(row.updated_at),
+    ...parseExtra(row.extra),
+  };
+}
+
+async function findClient(id: number): Promise<CommerceRecord | undefined> {
+  const [rows] = await getDatabasePool().query<RowDataPacket[]>(
+    'SELECT * FROM clients WHERE id = ?',
+    [id]
+  );
+  if (!rows.length) return undefined;
+  return serializeClient(rows[0]);
+}
+
+export async function listClientsForUser(user?: UserRecord): Promise<CommerceRecord[]> {
+  if (!isMysqlPersistenceEnabled()) {
+    return filterByTenant(state.clients as CommerceRecord[], user);
+  }
+  const { conds, params } = scopeConditions(user);
+  const where = conds.length ? ` WHERE ${conds.join(' AND ')}` : '';
+  const [rows] = await getDatabasePool().query<RowDataPacket[]>(
+    `SELECT * FROM clients${where} ORDER BY id DESC`,
+    params
+  );
+  return rows.map((row) => serializeClient(row));
+}
+
+export async function createClient(
+  user: UserRecord | undefined,
+  body: Record<string, any>
+): Promise<CommerceRecord> {
+  if (!isMysqlPersistenceEnabled()) {
+    // Repli mémoire : même ordre que mountCrud (défauts, corps, id, tenant
+    // appelant, created_at).
+    const created: CommerceRecord = {
+      type: 'entreprise',
+      total_achats: 0,
+      tenant_id: 1,
+      ...body,
+      id: nextId(state.clients),
+      ...(user?.tenant_id ? { tenant_id: user.tenant_id } : {}),
+      created_at: new Date().toISOString(),
+    };
+    state.clients.unshift(created);
+    return created;
+  }
+
+  const { values, extra } = splitChanges(body, CLIENT_COLUMNS, {}, []);
+  const [result] = await getDatabasePool().query<ResultSetHeader>(
+    `INSERT INTO clients
+      (tenant_id, nom, email, telephone, adresse, type, nif, stat,
+       total_achats, is_active, extra, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      user?.tenant_id ? user.tenant_id : 1,
+      String(values.nom ?? ''),
+      values.email ?? null,
+      values.telephone ?? null,
+      values.adresse ?? null,
+      String(values.type ?? 'entreprise'),
+      values.nif ?? null,
+      values.stat ?? null,
+      values.total_achats ?? 0,
+      values.is_active === undefined ? true : Boolean(values.is_active),
+      Object.keys(extra).length ? JSON.stringify(extra) : null,
+      new Date(),
+    ]
+  );
+  const created = await findClient(Number(result.insertId));
+  if (!created) throw new Error('Client could not be reloaded.');
+  return created;
+}
+
+export async function updateClient(
+  user: UserRecord | undefined,
+  id: string | number,
+  changes: Record<string, any>
+): Promise<CommerceRecord | undefined> {
+  if (!isMysqlPersistenceEnabled()) {
+    const list = state.clients as CommerceRecord[];
+    const scoped = filterByTenant(list, user);
+    const item = scoped.find((row) => String(row.id) === String(id));
+    if (!item) return undefined;
+    const index = list.findIndex((row) => row === item);
+    if (index === -1) return undefined;
+    list[index] = { ...list[index], ...changes, updated_at: new Date().toISOString() };
+    return list[index];
+  }
+
+  const numericId = Number(id);
+  const { conds, params } = scopeConditions(user);
+  const where = ['id = ?', ...conds];
+  const [rows] = await getDatabasePool().query<RowDataPacket[]>(
+    `SELECT * FROM clients WHERE ${where.join(' AND ')}`,
+    [numericId, ...params]
+  );
+  if (!rows.length) return undefined;
+  const { values, extra } = splitChanges(changes, CLIENT_COLUMNS, {}, []);
+  const mergedExtra = { ...parseExtra(rows[0].extra), ...extra };
+  await buildUpdate('clients', numericId, values, mergedExtra, new Set());
+  return findClient(numericId);
+}
+
+export async function deleteClient(
+  user: UserRecord | undefined,
+  id: string | number
+): Promise<CommerceRecord | undefined> {
+  if (!isMysqlPersistenceEnabled()) {
+    const list = state.clients as CommerceRecord[];
+    const scoped = filterByTenant(list, user);
+    const item = scoped.find((row) => String(row.id) === String(id));
+    if (!item) return undefined;
+    const index = list.findIndex((row) => row === item);
+    if (index === -1) return undefined;
+    const [removed] = list.splice(index, 1);
+    return removed;
+  }
+
+  const numericId = Number(id);
+  const { conds, params } = scopeConditions(user);
+  const where = ['id = ?', ...conds];
+  const [rows] = await getDatabasePool().query<RowDataPacket[]>(
+    `SELECT * FROM clients WHERE ${where.join(' AND ')}`,
+    [numericId, ...params]
+  );
+  if (!rows.length) return undefined;
+  const removed = serializeClient(rows[0]);
+  await getDatabasePool().query<ResultSetHeader>('DELETE FROM clients WHERE id = ?', [
+    numericId,
+  ]);
+  return removed;
+}
+
+// ---------------------------------------------------------------------------
+// Fournisseurs (fournisseurs) — Phase 2b-4
+// ---------------------------------------------------------------------------
+
+const FOURNISSEUR_COLUMNS = new Set([
+  'nom',
+  'contact',
+  'email',
+  'telephone',
+  'ville',
+  'adresse',
+  'categorie',
+  'is_active',
+]);
+
+function serializeFournisseur(row: Record<string, any>): CommerceRecord {
+  return {
+    id: toNumber(row.id),
+    nom: row.nom ?? '',
+    contact: row.contact ?? null,
+    email: row.email ?? null,
+    telephone: row.telephone ?? null,
+    ville: row.ville ?? null,
+    adresse: row.adresse ?? null,
+    categorie: row.categorie ?? null,
+    is_active: Boolean(row.is_active),
+    tenant_id: toNumber(row.tenant_id),
+    created_at: isoDate(row.created_at),
+    updated_at: isoDate(row.updated_at),
+    ...parseExtra(row.extra),
+  };
+}
+
+async function findFournisseur(id: number): Promise<CommerceRecord | undefined> {
+  const [rows] = await getDatabasePool().query<RowDataPacket[]>(
+    'SELECT * FROM fournisseurs WHERE id = ?',
+    [id]
+  );
+  if (!rows.length) return undefined;
+  return serializeFournisseur(rows[0]);
+}
+
+export async function listFournisseursForUser(user?: UserRecord): Promise<CommerceRecord[]> {
+  if (!isMysqlPersistenceEnabled()) {
+    return filterByTenant(state.fournisseurs as CommerceRecord[], user);
+  }
+  const { conds, params } = scopeConditions(user);
+  const where = conds.length ? ` WHERE ${conds.join(' AND ')}` : '';
+  const [rows] = await getDatabasePool().query<RowDataPacket[]>(
+    `SELECT * FROM fournisseurs${where} ORDER BY id DESC`,
+    params
+  );
+  return rows.map((row) => serializeFournisseur(row));
+}
+
+export async function createFournisseur(
+  user: UserRecord | undefined,
+  body: Record<string, any>
+): Promise<CommerceRecord> {
+  if (!isMysqlPersistenceEnabled()) {
+    const created: CommerceRecord = {
+      tenant_id: 1,
+      ...body,
+      id: nextId(state.fournisseurs),
+      ...(user?.tenant_id ? { tenant_id: user.tenant_id } : {}),
+      created_at: new Date().toISOString(),
+    };
+    state.fournisseurs.unshift(created);
+    return created;
+  }
+
+  const { values, extra } = splitChanges(body, FOURNISSEUR_COLUMNS, {}, []);
+  const [result] = await getDatabasePool().query<ResultSetHeader>(
+    `INSERT INTO fournisseurs
+      (tenant_id, nom, contact, email, telephone, ville, adresse, categorie,
+       is_active, extra, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      user?.tenant_id ? user.tenant_id : 1,
+      String(values.nom ?? ''),
+      values.contact ?? null,
+      values.email ?? null,
+      values.telephone ?? null,
+      values.ville ?? null,
+      values.adresse ?? null,
+      values.categorie ?? null,
+      values.is_active === undefined ? true : Boolean(values.is_active),
+      Object.keys(extra).length ? JSON.stringify(extra) : null,
+      new Date(),
+    ]
+  );
+  const created = await findFournisseur(Number(result.insertId));
+  if (!created) throw new Error('Fournisseur could not be reloaded.');
+  return created;
+}
+
+export async function updateFournisseur(
+  user: UserRecord | undefined,
+  id: string | number,
+  changes: Record<string, any>
+): Promise<CommerceRecord | undefined> {
+  if (!isMysqlPersistenceEnabled()) {
+    const list = state.fournisseurs as CommerceRecord[];
+    const scoped = filterByTenant(list, user);
+    const item = scoped.find((row) => String(row.id) === String(id));
+    if (!item) return undefined;
+    const index = list.findIndex((row) => row === item);
+    if (index === -1) return undefined;
+    list[index] = { ...list[index], ...changes, updated_at: new Date().toISOString() };
+    return list[index];
+  }
+
+  const numericId = Number(id);
+  const { conds, params } = scopeConditions(user);
+  const where = ['id = ?', ...conds];
+  const [rows] = await getDatabasePool().query<RowDataPacket[]>(
+    `SELECT * FROM fournisseurs WHERE ${where.join(' AND ')}`,
+    [numericId, ...params]
+  );
+  if (!rows.length) return undefined;
+  const { values, extra } = splitChanges(changes, FOURNISSEUR_COLUMNS, {}, []);
+  const mergedExtra = { ...parseExtra(rows[0].extra), ...extra };
+  await buildUpdate('fournisseurs', numericId, values, mergedExtra, new Set());
+  return findFournisseur(numericId);
+}
+
+export async function deleteFournisseur(
+  user: UserRecord | undefined,
+  id: string | number
+): Promise<CommerceRecord | undefined> {
+  if (!isMysqlPersistenceEnabled()) {
+    const list = state.fournisseurs as CommerceRecord[];
+    const scoped = filterByTenant(list, user);
+    const item = scoped.find((row) => String(row.id) === String(id));
+    if (!item) return undefined;
+    const index = list.findIndex((row) => row === item);
+    if (index === -1) return undefined;
+    const [removed] = list.splice(index, 1);
+    return removed;
+  }
+
+  const numericId = Number(id);
+  const { conds, params } = scopeConditions(user);
+  const where = ['id = ?', ...conds];
+  const [rows] = await getDatabasePool().query<RowDataPacket[]>(
+    `SELECT * FROM fournisseurs WHERE ${where.join(' AND ')}`,
+    [numericId, ...params]
+  );
+  if (!rows.length) return undefined;
+  const removed = serializeFournisseur(rows[0]);
+  await getDatabasePool().query<ResultSetHeader>('DELETE FROM fournisseurs WHERE id = ?', [
+    numericId,
+  ]);
+  return removed;
+}
+
+// ---------------------------------------------------------------------------
+// Seed — alimente les tables si elles sont vides (clients inclus : FK des
+// ventes). À appeler après seedProductsIfEmpty (FK des lignes de vente).
+// ---------------------------------------------------------------------------
+
+async function countRows(
+  table: 'clients' | 'fournisseurs' | 'sales' | 'invoices' | 'payments'
+): Promise<number> {
   const [rows] = await getDatabasePool().query<RowDataPacket[]>(
     `SELECT COUNT(*) AS total FROM ${table}`
   );
@@ -882,6 +1204,32 @@ async function seedClientsIfEmpty(): Promise<number> {
         client.stat ?? null,
         client.total_achats ?? 0,
         new Date(client.created_at),
+      ]
+    );
+    inserted += result.affectedRows;
+  }
+  return inserted;
+}
+
+async function seedFournisseursIfEmpty(): Promise<number> {
+  if ((await countRows('fournisseurs')) > 0) return 0;
+  let inserted = 0;
+  for (const supplier of initialFournisseurs) {
+    const [result] = await getDatabasePool().query<ResultSetHeader>(
+      `INSERT IGNORE INTO fournisseurs
+        (id, tenant_id, nom, contact, email, telephone, ville, adresse, categorie, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        supplier.id,
+        supplier.tenant_id,
+        supplier.nom,
+        supplier.contact ?? null,
+        supplier.email ?? null,
+        supplier.telephone ?? null,
+        supplier.ville ?? null,
+        supplier.adresse ?? null,
+        supplier.categorie ?? null,
+        new Date(supplier.created_at),
       ]
     );
     inserted += result.affectedRows;
@@ -983,20 +1331,22 @@ export async function seedPaymentsIfEmpty(): Promise<number> {
   return inserted;
 }
 
-// OrdonnÃ© pour les FK : clients (ventes), puis produits requis dÃ©jÃ  seedÃ©s
+// Ordonné pour les FK : clients (ventes), puis produits requis déjà seedés
 // par seedProductsIfEmpty avant cet appel.
 export async function seedCommerceIfEmpty(): Promise<{
   clients: number;
+  fournisseurs: number;
   sales: number;
   invoices: number;
   payments: number;
 }> {
   if (!isMysqlPersistenceEnabled()) {
-    return { clients: 0, sales: 0, invoices: 0, payments: 0 };
+    return { clients: 0, fournisseurs: 0, sales: 0, invoices: 0, payments: 0 };
   }
   const clients = await seedClientsIfEmpty();
+  const fournisseurs = await seedFournisseursIfEmpty();
   const sales = await seedSalesIfEmpty();
   const invoices = await seedInvoicesIfEmpty();
   const payments = await seedPaymentsIfEmpty();
-  return { clients, sales, invoices, payments };
+  return { clients, fournisseurs, sales, invoices, payments };
 }

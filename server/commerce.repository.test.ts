@@ -84,7 +84,13 @@ test('MySQL commerce repository persists sales, invoices and payments', async (t
 
   // Le seed est idempotent : une seconde passe n'insère rien.
   const again = await seedCommerceIfEmpty();
-  assert.deepEqual(again, { clients: 0, sales: 0, invoices: 0, payments: 0 });
+  assert.deepEqual(again, {
+    clients: 0,
+    fournisseurs: 0,
+    sales: 0,
+    invoices: 0,
+    payments: 0,
+  });
 
   const cookie = await login('admin@mihaja.mg');
 
@@ -267,4 +273,156 @@ test('PAPI payments are persisted and confirmed in the payments table', async (t
   );
   assert.ok(confirmed, 'le paiement reste lisible après confirmation');
   assert.equal(confirmed.statut, 'confirme', 'la confirmation est propagée en base');
+});
+
+test('clients and fournisseurs are persisted with their extra fields', async (t) => {
+  if (!(await mysqlReachable())) return t.skip('MySQL indisponible');
+  await prepareCommerce();
+  const cookie = await login('admin@mihaja.mg');
+
+  // Seeds lisibles depuis MySQL.
+  const clients = await request(app).get('/api/v1/clients').set('Cookie', cookie);
+  assert.equal(clients.status, 200);
+  assert.ok(clients.body.total >= 4, `4 clients seed attendus, reçu ${clients.body.total}`);
+  assert.ok(
+    (clients.body.items as Array<{ nom: string }>).some(
+      (client) => client.nom === 'Teknisyo SARL'
+    ),
+    'le client seed doit être lisible depuis MySQL'
+  );
+  const seeded = (clients.body.items as Array<{ nom: string; total_achats: unknown }>).find(
+    (client) => client.nom === 'Teknisyo SARL'
+  );
+  assert.equal(typeof seeded?.total_achats, 'number', 'DECIMAL relu en nombre');
+
+  const suppliers = await request(app).get('/api/v1/fournisseurs').set('Cookie', cookie);
+  assert.equal(suppliers.status, 200);
+  assert.ok(
+    suppliers.body.total >= 3,
+    `3 fournisseurs seed attendus, reçu ${suppliers.body.total}`
+  );
+  assert.ok(
+    (suppliers.body.items as Array<{ nom: string }>).some(
+      (supplier) => supplier.nom === 'SunElec Madagascar'
+    ),
+    'le fournisseur seed doit être lisible depuis MySQL'
+  );
+
+  // Cycle CRUD client — défauts de création + champs arbitraires (extra).
+  const created = await request(app)
+    .post('/api/v1/clients')
+    .set('Cookie', cookie)
+    .send({ nom: 'Client 2b-4', libelle: 'porteur-de-champs-libres' });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  assert.equal(typeof created.body.id, 'number');
+  assert.equal(created.body.tenant_id, 1);
+  assert.equal(created.body.type, 'entreprise', 'défaut appliqué');
+  assert.equal(typeof created.body.total_achats, 'number');
+  const clientId = created.body.id as number;
+
+  const detail = await request(app).get(`/api/v1/clients/${clientId}`).set('Cookie', cookie);
+  assert.equal(detail.status, 200);
+  assert.equal(
+    detail.body.libelle,
+    'porteur-de-champs-libres',
+    'champ arbitraire relu depuis la colonne extra'
+  );
+
+  const patched = await request(app)
+    .patch(`/api/v1/clients/${clientId}`)
+    .set('Cookie', cookie)
+    .send({ commentaire: 'persiste-en-extra', is_active: false });
+  assert.equal(patched.status, 200, JSON.stringify(patched.body));
+  assert.equal(patched.body.commentaire, 'persiste-en-extra');
+
+  const refetched = await request(app).get(`/api/v1/clients/${clientId}`).set('Cookie', cookie);
+  assert.equal(refetched.body.commentaire, 'persiste-en-extra');
+  assert.equal(refetched.body.is_active, false, 'booléen persisté en base');
+
+  // Cycle CRUD fournisseur.
+  const supplier = await request(app)
+    .post('/api/v1/fournisseurs')
+    .set('Cookie', cookie)
+    .send({ nom: 'Fournisseur 2b-4', categorie: 'Test' });
+  assert.equal(supplier.status, 201, JSON.stringify(supplier.body));
+  assert.equal(supplier.body.tenant_id, 1);
+  const supplierId = supplier.body.id as number;
+  const supplierPatched = await request(app)
+    .patch(`/api/v1/fournisseurs/${supplierId}`)
+    .set('Cookie', cookie)
+    .send({ commentaire: 'fournisseur-extra' });
+  assert.equal(supplierPatched.status, 200, JSON.stringify(supplierPatched.body));
+  const supplierDetail = await request(app)
+    .get(`/api/v1/fournisseurs/${supplierId}`)
+    .set('Cookie', cookie);
+  assert.equal(supplierDetail.body.commentaire, 'fournisseur-extra');
+  assert.equal(supplierDetail.body.categorie, 'Test');
+
+  // Le classement du dashboard lit la même source que la liste.
+  const topClients = await request(app)
+    .get('/api/v1/dashboard/top-clients')
+    .set('Cookie', cookie);
+  assert.equal(topClients.status, 200);
+  const ranked = topClients.body.clients as Array<{ total_achats: number }>;
+  assert.ok(Array.isArray(ranked) && ranked.length >= 4);
+  for (let index = 1; index < ranked.length; index++) {
+    assert.ok(
+      ranked[index - 1].total_achats >= ranked[index].total_achats,
+      'classement par total_achats décroissant'
+    );
+  }
+
+  // Nettoyage.
+  await request(app).delete(`/api/v1/clients/${clientId}`).set('Cookie', cookie);
+  await request(app).delete(`/api/v1/fournisseurs/${supplierId}`).set('Cookie', cookie);
+});
+
+test('a foreign-tenant client stays invisible to the tenant admin', async (t) => {
+  if (!(await mysqlReachable())) return t.skip('MySQL indisponible');
+  await prepareCommerce();
+  const cookie = await login('admin@mihaja.mg'); // tenant 1
+
+  const before = await request(app).get('/api/v1/clients').set('Cookie', cookie);
+  assert.equal(before.status, 200);
+
+  let foreignId: number | undefined;
+  try {
+    const [result] = await getDatabasePool().query(
+      `INSERT INTO clients (tenant_id, nom, total_achats) VALUES (2, 'Etranger', 0)`
+    );
+    foreignId = Number((result as { insertId: number }).insertId);
+
+    // On asserte la propriété exacte (absence de la ligne étrangère) plutôt
+    // que l'égalité octet-à-octet : modules.test crée/supprime des clients
+    // en parallèle dans le même process runner.
+    const after = await request(app).get('/api/v1/clients').set('Cookie', cookie);
+    assert.ok(
+      !(after.body.items as Array<{ id: number }>).some((client) => client.id === foreignId),
+      'un client tenant 2 ne doit pas apparaître'
+    );
+
+    const detail = await request(app).get(`/api/v1/clients/${foreignId}`).set('Cookie', cookie);
+    assert.equal(detail.status, 404, 'détail cross-tenant en 404');
+    const patched = await request(app)
+      .patch(`/api/v1/clients/${foreignId}`)
+      .set('Cookie', cookie)
+      .send({ nom: 'X' });
+    assert.equal(patched.status, 404, 'mise à jour cross-tenant refusée');
+    const removed = await request(app)
+      .delete(`/api/v1/clients/${foreignId}`)
+      .set('Cookie', cookie);
+    assert.equal(removed.status, 404, 'suppression cross-tenant refusée');
+
+    // Le super admin, lui, voit la ligne (périmètre large).
+    const superadmin = await login('superadmin@mihaja.mg');
+    const superList = await request(app).get('/api/v1/clients').set('Cookie', superadmin);
+    assert.ok(
+      (superList.body.items as Array<{ id: number }>).some((client) => client.id === foreignId),
+      'le super admin voit toutes les lignes'
+    );
+  } finally {
+    if (foreignId) {
+      await getDatabasePool().query('DELETE FROM clients WHERE id = ?', [foreignId]);
+    }
+  }
 });

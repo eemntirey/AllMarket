@@ -1,9 +1,12 @@
 import { Router, type Request, type Response } from 'express';
 import type { UserRecord } from '../seedData';
-import { computeDashboardMetrics, filterByTenant } from '../helpers';
-import { listInvoicesForUser, listSalesForUser } from '../repositories/commerce.repository';
+import { computeDashboardMetrics } from '../helpers';
+import {
+  listClientsForUser,
+  listInvoicesForUser,
+  listSalesForUser,
+} from '../repositories/commerce.repository';
 import { listProductsForUser } from '../repositories/product.repository';
-import { state } from '../state';
 import { respondWithCommerceError } from './commerce-errors';
 import { respondWithProductError } from './product-errors';
 
@@ -102,10 +105,7 @@ function buildAssistantAnswer(req: Request, res: Response): void {
   void withScopedProducts(req, res, async (products) => {
     const metrics = computeDashboardMetrics({
       products,
-      clients: filterByTenant(
-        state.clients as Array<{ id: number; nom: string; total_achats?: number }>,
-        user
-      ),
+      clients: await listClientsForUser(user),
       sales: await listSalesForUser(user),
       invoices: await listInvoicesForUser(user),
     });

@@ -1,9 +1,8 @@
 import { Router, type Request } from 'express';
 import type { UserRecord } from '../seedData';
-import { computeDashboardMetrics, filterByTenant } from '../helpers';
-import { listInvoicesForUser, listSalesForUser } from '../repositories/commerce.repository';
+import { computeDashboardMetrics } from '../helpers';
+import { listClientsForUser, listInvoicesForUser, listSalesForUser } from '../repositories/commerce.repository';
 import { listProductsForUser } from '../repositories/product.repository';
-import { state } from '../state';
 import { respondWithCommerceError } from './commerce-errors';
 import { respondWithProductError } from './product-errors';
 
@@ -14,17 +13,14 @@ function getAuthUser(req: Request): UserRecord | undefined {
 }
 
 // Toutes les vues du tableau de bord sont scopées au tenant appelant
-// (filterByTenant, comme côté livraisons/crud) : sans cela un admin de
-// tenant voyait produits, clients, ventes et factures des autres tenants.
+// (repositories persistés, comme côté livraisons/crud) : sans cela un admin
+// de tenant voyait produits, clients, ventes et factures des autres tenants.
 dashboardRoutes.get('/', async (req, res) => {
   const user = getAuthUser(req);
   try {
     const metrics = computeDashboardMetrics({
       products: await listProductsForUser(user),
-      clients: filterByTenant(
-        state.clients as Array<{ id: number; nom: string; total_achats?: number }>,
-        user
-      ),
+      clients: await listClientsForUser(user),
       sales: await listSalesForUser(user),
       invoices: await listInvoicesForUser(user),
     });
@@ -91,11 +87,15 @@ dashboardRoutes.get('/top-products', async (req, res) => {
   }
 });
 
-dashboardRoutes.get('/top-clients', (req, res) => {
-  const items = filterByTenant(state.clients, getAuthUser(req)).sort(
-    (left, right) => Number(right.total_achats || 0) - Number(left.total_achats || 0)
-  );
-  res.json({ clients: items, data: items });
+dashboardRoutes.get('/top-clients', async (req, res) => {
+  try {
+    const items = (await listClientsForUser(getAuthUser(req))).sort(
+      (left, right) => Number(right.total_achats || 0) - Number(left.total_achats || 0)
+    );
+    res.json({ clients: items, data: items });
+  } catch (error) {
+    respondWithCommerceError(res, error);
+  }
 });
 
 dashboardRoutes.get('/alerts', async (req, res) => {

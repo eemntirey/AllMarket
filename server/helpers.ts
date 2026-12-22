@@ -126,7 +126,7 @@ export function calculateOrderTotals(
 
 export function computeDashboardMetrics(params: {
   products: ProductRecord[];
-  clients: Array<{ id: number; nom: string; total_achats?: number }>;
+  clients: Array<{ id: number; nom?: string; total_achats?: number }>;
   sales: Array<{ id: number; date?: string; created_at?: string; montant_ttc?: number; total?: number; statut?: string }>;
   invoices: Array<{ id: number; statut?: string; montant_ttc?: number; montant_paye?: number }>;
 }) {

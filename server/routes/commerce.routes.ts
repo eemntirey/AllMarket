@@ -1,27 +1,35 @@
 import { Router, type Request, type Response } from 'express';
 import type { UserRecord } from '../seedData';
-import { computeDashboardMetrics, filterByTenant, sanitizeCrudPayload } from '../helpers';
+import { computeDashboardMetrics, sanitizeCrudPayload } from '../helpers';
 import { listProductsForUser } from '../repositories/product.repository';
 import {
+  createClient,
+  createFournisseur,
   createInvoice,
   createPayment,
   createSale,
+  deleteClient,
+  deleteFournisseur,
   deleteInvoice,
   deletePayment,
   deleteSale,
+  listClientsForUser,
+  listFournisseursForUser,
   listInvoicesForUser,
   listPaymentsForUser,
   listSalesForUser,
+  updateClient,
+  updateFournisseur,
   updateInvoice,
   updatePayment,
   updateSale,
   type CommerceRecord,
 } from '../repositories/commerce.repository';
-import { state } from '../state';
 import { respondWithCommerceError } from './commerce-errors';
 
 // ---------------------------------------------------------------------------
-// Phase 2b-3 — routes ventes / factures / paiements.
+// Phase 2b-3/2b-4 — routes ventes, factures, paiements, clients et
+// fournisseurs.
 //
 // Remplacent les mountCrud génériques de crud.routes : mêmes formes de
 // réponse ({ [clé]: items, items, total }, 201 + id, { deleted, item }),
@@ -115,10 +123,7 @@ export function mountCommerceRoutes(router: Router): void {
       const invoices = await listInvoicesForUser(user);
       const metrics = computeDashboardMetrics({
         products: await listProductsForUser(user),
-        clients: filterByTenant(
-          state.clients as Array<{ id: number; nom: string; total_achats?: number }>,
-          user
-        ),
+        clients: await listClientsForUser(user),
         sales,
         invoices,
       });
@@ -178,5 +183,23 @@ export function mountCommerceRoutes(router: Router): void {
     create: createPayment,
     update: updatePayment,
     remove: deletePayment,
+  });
+
+  mountCrud({
+    basePath: '/clients',
+    responseKey: 'clients',
+    list: listClientsForUser,
+    create: createClient,
+    update: updateClient,
+    remove: deleteClient,
+  });
+
+  mountCrud({
+    basePath: '/fournisseurs',
+    responseKey: 'fournisseurs',
+    list: listFournisseursForUser,
+    create: createFournisseur,
+    update: updateFournisseur,
+    remove: deleteFournisseur,
   });
 }

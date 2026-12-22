@@ -200,9 +200,10 @@ function updateCrudItem(
   res.json(fullList[index]);
 }
 
-// Phase 2b-3 — ventes, factures et paiements ont leurs propres routes
-// persistées (commerce.routes) : mêmes formes de réponse que mountCrud,
-// écritures MySQL en production. Résumés compris, enregistrés avant /:id.
+// Phase 2b-3/2b-4 — ventes, factures, paiements, clients et fournisseurs ont
+// leurs propres routes persistées (commerce.routes) : mêmes formes de
+// réponse que mountCrud, écritures MySQL en production. Résumés compris,
+// enregistrés avant /:id.
 mountCommerceRoutes(crudRoutes);
 
 mountProductCrud(crudRoutes, '/produits', 'produits', () => ({
@@ -223,10 +224,4 @@ mountProductCrud(crudRoutes, '/produits', 'produits', () => ({
   visible_catalogue: true,
   is_active: true,
 }));
-mountCrud(crudRoutes, '/clients', 'clients', 'clients', () => ({
-  type: 'entreprise',
-  tenant_id: 1,
-  total_achats: 0,
-}));
-mountCrud(crudRoutes, '/fournisseurs', 'fournisseurs', 'fournisseurs', () => ({ tenant_id: 1 }));
 mountCrud(crudRoutes, '/entrepots', 'entrepots', 'entrepots', () => ({ tenant_id: 1 }));
