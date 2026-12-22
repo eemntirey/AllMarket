@@ -11,7 +11,7 @@ fonctionnalité : on consolide.
 | Élément | Statut |
 |---|---|
 | `tsc --noEmit` | ✅ vert |
-| Tests (`npm test`) | ✅ 107 tests (dont l'intégration MySQL) |
+| Tests (`npm test`) | ✅ 113 tests (dont l'intégration MySQL) |
 | Build (`npm run build`) | ✅ vert |
 | CI (`.github/workflows/ci.yml`) | ✅ lint + test + build, **avec service MySQL 8** |
 | Fallback API inconnue | ✅ `401` si non authentifié, `404` si authentifié |
@@ -46,7 +46,7 @@ server/database.ts         → pool MySQL + runner de migrations
 server/helpers.ts          → fonctions pures (+ tests)
 server/seedData.ts         → données de démarrage
 server/routes/*.ts         → 10 routeurs extraits (crud, dashboard, ai, …)
-server/repositories/*.ts   → accès données (auth, seed, product, audit)
+server/repositories/*.ts   → accès données (auth, seed, product, order, audit)
 ```
 
 Livré en même temps : la persistance MySQL des produits (Phase 2b-1,
@@ -143,7 +143,15 @@ npm run build   # vite build
 - Tests unitaires : `server/helpers.test.ts` (fonctions pures).
 - Tests de routes : `server/app.test.ts` (supertest, sur l'app réelle) —
   ne nécessitent pas MySQL.
-- Tests d'intégration : `server/migrations.test.ts` et `server/products.repository.test.ts` — tournent contre une base
+- Tests de modules : `server/modules.test.ts` (cycles complets par module),
+  `server/business.test.ts` (scope inter-tenants), `server/permissions.test.ts`
+  (contrat des gardes) et `server/phase4.test.ts` (gardes de configuration,
+  comptes, audit, desk hors-ligne) — le fallback mémoire permet de tourner
+  hors MySQL ; les assertions qui interrogent `audit_logs` sont `skipped`
+  si la base est injoignable.
+- Tests d'intégration : `server/migrations.test.ts` et
+  `server/products.repository.test.ts` (produits **et** commandes MySQL) —
+  tournent contre une base
   dédiée `allmarket_test`, avec deux garde-fous :
   - le nom de base doit se terminer par `_test`, sinon le test échoue
     (jamais de troncature sur la base de dev) ;
@@ -174,7 +182,7 @@ services:
 | 1 | Découpage de `server.ts` en routes/middleware/services | ✅ terminée (`94f0f7c`) |
 | 2 | Persistance MySQL : auth, repositories, modules | 🔄 en cours — sessions, produits (2b-1) et commandes (2b-2) livrés ; restent clients/fournisseurs, ventes/factures et autres modules |
 | 3 | Paiements réels : webhooks signés, idempotence, conciliation | ⬜ à faire |
-| 4 | Permission source unique + audit `audit_logs` | ⬜ à faire |
+| 4 | Permission source unique + audit `audit_logs` | ✅ terminée — gardes `role.*`/`user.*`/`permission.*`, comptes `GET/PUT/DELETE /users/:id`, audit `user/product/role`, desk sync appliquée (`phase4.test.ts`) |
 | 5 | Tests d'intégration avec base + CI complète | 🟡 socle fait (base `_test`, CI MySQL, schéma, commande→stock et concurrence) ; restent les scénarios d'intégration des modules suivants |
 | 6 | Production : SSL, logs, sauvegardes, secrets | ⬜ à faire |
 
@@ -193,16 +201,35 @@ de référence dans le tableau réel, `filterByTenant` renvoyant une copie).
 de `server/business.test.ts` sont **actifs** (plus de marquage `todo`) et
 tournent à chaque CI.
 
-**Seul défaut restant (candidat Phase 4)** — `admin.routes.ts` : vues de stock
-et agrégats plateforme lus sans `filterByTenant` ni garde de rôle (décision de
-design attendue : filtrer par tenant ou réserver au super-admin).
+**Vues de stock et agrégats plateforme — ✅ traités** : `/entrepots/stocks` et
+`/entrepots/:id/stocks` passent par `listProductsForUser` (scopé tenant depuis
+2b-1) et les agrégats plateforme (`/super-admin/*`) sont sous `requireSuperAdmin`.
 
 Déjà propres : `stocks.routes.ts`, `delivery.routes.ts`, `crud.routes.ts`,
 `dashboard.routes.ts`, `ai.routes.ts`.
 
-**Dette Phase 4 tracée le 20/12** — endpoints desk absents du serveur
-(`GET/POST/DELETE /desk/columns/:module`, routes `/desk/filters/…`,
-`POST/DELETE /desk/favorites`, `POST /desk/sync/push`) : le client reçoit des
-404 mais replie sur `localStorage` (limitation prototype, pas une fuite).
-À implémenter avec les tests dans la Phase 4, avec les stubs existants de
-`admin.routes.ts`.
+### Phase 4 — ✅ terminée (garde, comptes, audit, desk)
+
+- **Gardes de configuration** : `/roles`, `/roles/presets` (GET/POST/PUT/DELETE)
+  et `/permissions` exigent les codes de `shared/permissions` via
+  `requireAnyPermission` ; sans cette couche, `mountCrud` laissait tout
+  utilisateur authentifié modifier les rôles (auto-attribution de droits).
+- **Gestion des comptes** : `GET/PUT/DELETE /users/:id` — le frontend
+  (`Users.jsx`) les appelait déjà mais ils renvoyaient 404. Périmètre
+  `filterByTenant` (404 cross-tenant, pas 403), `CANNOT_DELETE_SELF` en 400,
+  email dupliqué en 409 (`ER_DUP_ENTRY`), DB puis fallback mémoire.
+- **Audit** : `writeAuditEvent` branché sur `user.create/update/delete`,
+  `product.create/update/delete`, `role.create/update/delete` —
+  fire-and-forget (une panne d'`audit_logs` ne fait jamais échouer la mutation),
+  lecture via `/super-admin/audit` (déjà sous `requireSuperAdmin`).
+- **Desk hors-ligne** : `POST /desk/sync/mutations` applique réellement la file
+  (colonnes/filtres/favoris, opérations `upsert`/`delete`, clés
+  `tenant:user:kind`) au lieu du stub `{ applied: true }` qui jetait les
+  mutations ; conflits renvoyés pour entités/ops inconnues.
+
+**Frontière de vocabulaire permissions** : les codes sont **singuliers** et
+viennent de `shared/permissions.js` (`PERMISSION_GROUPS` → `ALL_PERMISSIONS`,
+`'*'` et `super_admin.access` exclus) — c'est la source unique, dérivée aussi
+par `seedData.ALL_PERMISSIONS`. Les **noms de groupe affichés** dans la matrice
+des rôles restent pluriels (`users`, `roles`, `permissions` : noms d'affichage
+uniquement, jamais de codes mixtes).

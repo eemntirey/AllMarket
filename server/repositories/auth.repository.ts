@@ -182,6 +182,57 @@ export async function updateUserPassword(
   );
 }
 
+// Mise à jour complète d'un compte par l'administration (Phase 4). Chaque
+// champ est optionnel : une valeur absente laisse la colonne inchangée
+// (COALESCE). Le hash n'est recalculé que si un mot de passe est fourni.
+export async function updateUserAdmin(
+  userId: number,
+  changes: {
+    email?: string;
+    nom?: string;
+    prenom?: string;
+    telephone?: string;
+    role?: string;
+    permissions?: string[];
+    is_active?: boolean;
+    passwordHash?: string;
+    mustChangePassword?: boolean;
+  }
+): Promise<void> {
+  await getDatabasePool().query(
+    `UPDATE users
+        SET email = COALESCE(?, email),
+            nom = COALESCE(?, nom),
+            prenom = COALESCE(?, prenom),
+            telephone = COALESCE(?, telephone),
+            role = COALESCE(?, role),
+            permissions = COALESCE(?, permissions),
+            is_active = COALESCE(?, is_active),
+            password_hash = COALESCE(?, password_hash),
+            must_change_password = COALESCE(?, must_change_password)
+      WHERE id = ?`,
+    [
+      changes.email ?? null,
+      changes.nom ?? null,
+      changes.prenom ?? null,
+      changes.telephone ?? null,
+      changes.role ?? null,
+      changes.permissions ? JSON.stringify(changes.permissions) : null,
+      changes.is_active ?? null,
+      changes.passwordHash ?? null,
+      changes.mustChangePassword ?? null,
+      userId,
+    ]
+  );
+}
+
+// Suppression d'un compte. Les FK font le reste : les sessions sont
+// supprimées en cascade et les lignes d'audit conservent la trace avec
+// user_id réinitialisé (ON DELETE SET NULL).
+export async function deleteUserById(userId: number): Promise<void> {
+  await getDatabasePool().query('DELETE FROM users WHERE id = ?', [userId]);
+}
+
 export function hashSessionToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }

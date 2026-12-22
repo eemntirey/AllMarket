@@ -3,7 +3,8 @@ import { Router, type Request } from 'express';
 import type { UserRecord } from '../seedData';
 import { ALL_PERMISSIONS } from '../seedData';
 import { PERMISSION_GROUPS } from '../../shared/permissions';
-import { hashPassword, sanitizeUser } from '../helpers';
+import { filterByTenant, hashPassword, sanitizeUser } from '../helpers';
+import { deleteUserById, updateUserAdmin } from '../repositories/auth.repository';
 import { requireSuperAdmin } from '../middleware/auth';
 import { mountCrud } from './crud.routes';
 import { state } from '../state';
@@ -23,6 +24,65 @@ const permissionModuleByCode = new Map<string, string>(
 );
 
 export const adminRoutes = Router();
+
+// ---------------------------------------------------------------------------
+// Phase 4 — garde des endpoints de configuration des rôles.
+//
+// mountCrud est générique et n'applique aucune permission : sans cette
+// couche, tout utilisateur authentifié pouvait lire et modifier les rôles
+// (donc s'octroyer des droits). Chaque verbe exige la permission correspondante
+// de shared/permissions (source unique) ; super_admin les satisfait toutes.
+// Les mutations réussies sont aussi tracées dans audit_logs — uniquement
+// après une réponse < 400, fire-and-forget comme user.create.
+// ---------------------------------------------------------------------------
+const ROLE_PERMISSION_BY_METHOD: Record<string, string> = {
+  GET: 'role.view',
+  POST: 'role.create',
+  PUT: 'role.update',
+  PATCH: 'role.update',
+  DELETE: 'role.delete',
+};
+
+adminRoutes.use('/roles', (req, res, next) => {
+  const required = ROLE_PERMISSION_BY_METHOD[req.method];
+  if (!required) return next();
+  if (req.method !== 'GET') {
+    const originalJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      if (res.statusCode < 400) {
+        const authUser = (req as Request & { authUser?: UserRecord }).authUser;
+        const record = body as { id?: number } | null | undefined;
+        void writeAuditEvent({
+          tenantId: authUser?.tenant_id ?? null,
+          userId: authUser?.id ?? null,
+          action: `role.${req.method === 'POST' ? 'create' : req.method === 'DELETE' ? 'delete' : 'update'}`,
+          entityType: 'role',
+          entityId: record?.id ?? null,
+          ipAddress: String(req.ip || ''),
+          userAgent: String(req.headers['user-agent'] || ''),
+          metadata: { method: req.method, path: req.originalUrl },
+        }).catch(() => undefined);
+      }
+      return originalJson(body);
+    }) as typeof res.json;
+  }
+  return requireAnyPermission(required, 'super_admin.access')(req, res, next);
+});
+
+// Utilisateurs visibles par l'appelant : même sémantique que filterByTenant
+// (super_admin = tout, tenant nul = global) — cast nécessaire car UserRecord
+// est une interface sans index signature implicite.
+function usersInScope(user?: UserRecord | null): UserRecord[] {
+  return filterByTenant(
+    state.users as unknown as Array<Record<string, any>>,
+    user ?? undefined
+  ) as unknown as UserRecord[];
+}
+
+function findScopedUser(req: Request, id: string): UserRecord | undefined {
+  const authUser = (req as Request & { authUser?: UserRecord }).authUser;
+  return usersInScope(authUser).find((item) => String(item.id) === id);
+}
 
 adminRoutes.get('/roles/presets', (_req, res) => {
   const permissionIds = new Map(ALL_PERMISSIONS.map((code, index) => [code, index + 1]));
@@ -190,16 +250,20 @@ adminRoutes.get('/entrepots/:id/stocks', async (req, res) => {
   }
 });
 
-adminRoutes.get('/permissions', (_req, res) => {
-  res.json({
-    permissions: ALL_PERMISSIONS.map((code, index) => ({
-      id: index + 1,
-      code,
-      name: code,
-      module: permissionModuleByCode.get(code) || code.split('.')[0],
-    })),
-  });
-});
+adminRoutes.get(
+  '/permissions',
+  requireAnyPermission('permission.view', 'super_admin.access'),
+  (_req, res) => {
+    res.json({
+      permissions: ALL_PERMISSIONS.map((code, index) => ({
+        id: index + 1,
+        code,
+        name: code,
+        module: permissionModuleByCode.get(code) || code.split('.')[0],
+      })),
+    });
+  }
+);
 
 adminRoutes.get('/users', requireAnyPermission('user.view', 'super_admin.access'), (_req, res) => {
   res.json({ users: state.users.map(sanitizeUser) });
@@ -241,6 +305,131 @@ adminRoutes.post('/users', requireAnyPermission('user.create', 'super_admin.acce
     ...(body.password ? {} : { temporary_password: temporaryPassword }),
   });
 });
+
+// Lecture unitaire : même périmètre que la liste (user.view + tenant).
+adminRoutes.get('/users/:id', requireAnyPermission('user.view', 'super_admin.access'), (req, res) => {
+  const target = findScopedUser(req, String(req.params.id));
+  if (!target) return res.status(404).json({ error: 'Utilisateur introuvable' });
+  res.json(sanitizeUser(target));
+});
+
+// Mise à jour d'un compte. Les écritures MySQL (source d'authentification)
+// sont tentées d'abord : un conflit d'email est rejeté avant toute mutation
+// d'état, et une base injoignable retombe sur l'état mémoire comme ailleurs.
+adminRoutes.put(
+  '/users/:id',
+  requireAnyPermission('user.update', 'super_admin.access'),
+  async (req, res) => {
+    const authUser = (req as Request & { authUser?: UserRecord }).authUser;
+    const target = findScopedUser(req, String(req.params.id));
+    if (!target) return res.status(404).json({ error: 'Utilisateur introuvable' });
+
+    const body = req.body || {};
+    const isSuperCaller = (authUser?.role || '').toLowerCase() === 'super_admin';
+    const updates: {
+      email?: string;
+      nom?: string;
+      prenom?: string;
+      telephone?: string;
+      role?: string;
+      permissions?: string[];
+      is_active?: boolean;
+    } = {};
+    if (body.email !== undefined) updates.email = String(body.email).trim().toLowerCase().slice(0, 190);
+    if (body.nom !== undefined) updates.nom = String(body.nom).slice(0, 80);
+    if (body.prenom !== undefined) updates.prenom = String(body.prenom).slice(0, 80);
+    if (body.telephone !== undefined) updates.telephone = String(body.telephone).slice(0, 40);
+    if (body.role !== undefined) {
+      // Même règle que la création : un appelant non super_admin ne peut pas
+      // s'octroyer (ni s'attribuer à d'autres) le rôle super_admin.
+      updates.role = body.role === 'super_admin' && !isSuperCaller
+        ? 'sales'
+        : String(body.role).slice(0, 50);
+    }
+    if (Array.isArray(body.permissions)) {
+      updates.permissions = body.permissions.map(String).slice(0, 200);
+    }
+    if (typeof body.is_active === 'boolean') updates.is_active = body.is_active;
+    const passwordHash =
+      typeof body.password === 'string' && body.password ? hashPassword(body.password) : undefined;
+
+    try {
+      await updateUserAdmin(Number(req.params.id), {
+        ...updates,
+        passwordHash,
+        mustChangePassword: passwordHash ? false : undefined,
+      });
+    } catch (error) {
+      const databaseError = error as { code?: string };
+      if (databaseError.code === 'ER_DUP_ENTRY') {
+        return res.status(409).json({
+          error: 'EMAIL_ALREADY_USED',
+          message: 'Un compte existe déjà avec cet email.',
+        });
+      }
+      // MySQL indisponible : on conserve la mise à jour en mémoire, comme
+      // le font les autres routes avec leurs fallback state.
+    }
+
+    Object.assign(target, updates);
+    if (passwordHash) {
+      target.password = passwordHash;
+      target.must_change_password = false;
+    }
+    await writeAuditEvent({
+      tenantId: target.tenant_id ?? null,
+      userId: authUser?.id ?? null,
+      action: 'user.update',
+      entityType: 'user',
+      entityId: target.id,
+      ipAddress: String(req.ip || ''),
+      userAgent: String(req.headers['user-agent'] || ''),
+      metadata: { email: target.email, role: target.role, fields: Object.keys(updates) },
+    }).catch(() => undefined);
+    res.json(sanitizeUser(target));
+  }
+);
+
+// Suppression d'un compte : interdite sur soi-même (on perdrait la capacité
+// de corriger), périmètre tenant inclus, DB puis état, audit compris.
+adminRoutes.delete(
+  '/users/:id',
+  requireAnyPermission('user.delete', 'super_admin.access'),
+  async (req, res) => {
+    const authUser = (req as Request & { authUser?: UserRecord }).authUser;
+    const id = Number(req.params.id);
+    if (authUser && Number(authUser.id) === id) {
+      return res.status(400).json({
+        error: 'CANNOT_DELETE_SELF',
+        message: 'Impossible de supprimer votre propre compte.',
+      });
+    }
+    const target = findScopedUser(req, String(req.params.id));
+    if (!target) return res.status(404).json({ error: 'Utilisateur introuvable' });
+
+    try {
+      await deleteUserById(id);
+    } catch {
+      // MySQL indisponible : retrait mémoire seul (sessions exclues).
+    }
+    const index = state.users.findIndex((item) => String(item.id) === String(req.params.id));
+    if (index >= 0) state.users.splice(index, 1);
+    for (const [token, entry] of state.sessions) {
+      if (entry.userId === id) state.sessions.delete(token);
+    }
+    await writeAuditEvent({
+      tenantId: target.tenant_id ?? null,
+      userId: authUser?.id ?? null,
+      action: 'user.delete',
+      entityType: 'user',
+      entityId: id,
+      ipAddress: String(req.ip || ''),
+      userAgent: String(req.headers['user-agent'] || ''),
+      metadata: { email: target.email, role: target.role },
+    }).catch(() => undefined);
+    res.json({ deleted: true, id });
+  }
+);
 
 adminRoutes.get('/me/vitrine', (req, res) => {
   const user = (req as Request & { authUser?: UserRecord }).authUser;
@@ -297,6 +486,102 @@ adminRoutes.get('/desk/sync/status', (_req, res) => {
 adminRoutes.get('/desk/sync/pull', (_req, res) => {
   res.json({ changes: [], cursor: Date.now() });
 });
-adminRoutes.post('/desk/sync/mutations', (_req, res) => {
-  res.json({ applied: true, conflicts: [] });
+// ---------------------------------------------------------------------------
+// Phase 4 — synchronisation hors-ligne du desk.
+//
+// Le desktop pousse sa file d'attente (colonnes, filtres, favoris encolés
+// hors-ligne par desktopApi.js) via ce point. Le handler doit réellement
+// appliquer les mutations sur l'état : sans cela, la file était jetée et
+// les lectures suivantes (GET /desk/...) ne reflétaient jamais les
+// modifications synchronisées. Les clés suivent le même schéma
+// tenant:user:kind que les routes directes.
+// ---------------------------------------------------------------------------
+function normalizeDeskModule(value: unknown): string {
+  return String(value || 'default').trim().toLowerCase();
+}
+
+function applyDeskMutation(req: Request, mutation: unknown): boolean {
+  const record = (mutation ?? {}) as { entity?: unknown; op?: unknown; payload?: unknown };
+  const entity = String(record.entity || '');
+  const op = String(record.op || '');
+  const payload = (record.payload ?? {}) as Record<string, any>;
+
+  if (entity === 'column') {
+    const key = deskPreferenceKey(req, 'columns', normalizeDeskModule(payload.module));
+    if (op === 'delete') {
+      state.deskColumns.delete(key);
+      return true;
+    }
+    if (op === 'upsert') {
+      const config = payload.config ?? {};
+      state.deskColumns.set(key, {
+        version: Number(config.version || 1),
+        updatedAt: config.updatedAt || new Date().toISOString(),
+        widths: config.widths && typeof config.widths === 'object' ? config.widths : {},
+        hidden: Array.isArray(config.hidden) ? config.hidden : [],
+        sort: Array.isArray(config.sort) ? config.sort : [],
+      });
+      return true;
+    }
+    return false;
+  }
+
+  if (entity === 'filter') {
+    const key = deskPreferenceKey(req, 'filters', normalizeDeskModule(payload.module));
+    const existing = state.deskFilters.get(key)?.presets || [];
+    if (op === 'delete') {
+      state.deskFilters.set(key, {
+        presets: existing.filter((item: Record<string, any>) => String(item.id) !== String(payload.id)),
+      });
+      return true;
+    }
+    if (op === 'upsert') {
+      const source = (payload.preset ?? {}) as Record<string, any>;
+      const preset = {
+        id: String(source.id || `preset-${Date.now()}`),
+        name: String(source.name || 'Filtre'),
+        filters: source.filters && typeof source.filters === 'object' ? source.filters : {},
+      };
+      const index = existing.findIndex((item: Record<string, any>) => item.id === preset.id);
+      if (index >= 0) existing[index] = preset;
+      else existing.unshift(preset);
+      state.deskFilters.set(key, { presets: existing });
+      return true;
+    }
+    return false;
+  }
+
+  if (entity === 'favorite') {
+    if (op === 'delete') {
+      const key = String(payload.key ?? '');
+      const index = state.favorites.findIndex(
+        (item: Record<string, any>) => String(item.id) === key || String(item.path) === key
+      );
+      if (index >= 0) state.favorites.splice(index, 1);
+      return true;
+    }
+    if (op === 'upsert') {
+      const path = String(payload.path || '');
+      if (!path) return false;
+      if (!state.favorites.some((item: Record<string, any>) => String(item.path) === path)) {
+        state.favorites.push({ ...payload, id: payload.id || path });
+      }
+      return true;
+    }
+    return false;
+  }
+
+  return false;
+}
+
+adminRoutes.post('/desk/sync/mutations', (req, res) => {
+  const mutations = Array.isArray(req.body?.mutations) ? req.body.mutations : [];
+  let applied = 0;
+  const conflicts: Array<{ entity: string; reason: string }> = [];
+  for (const mutation of mutations) {
+    const entity = String((mutation as { entity?: unknown } | null)?.entity || 'unknown');
+    if (applyDeskMutation(req, mutation)) applied += 1;
+    else conflicts.push({ entity, reason: 'unsupported_entity_or_operation' });
+  }
+  res.json({ applied, conflicts });
 });

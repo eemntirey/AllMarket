@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import type { UserRecord } from '../seedData';
 import { computeDashboardMetrics, filterByTenant, sanitizeCrudPayload } from '../helpers';
+import { writeAuditEvent } from '../repositories/audit.repository';
 import {
   createProduct,
   deleteProduct,
@@ -22,6 +23,26 @@ function getAuthUser(req: Request): UserRecord | undefined {
 
 function productTenantScope(user?: UserRecord): number | undefined {
   return user?.role.toLowerCase() === 'super_admin' ? undefined : user?.tenant_id ?? undefined;
+}
+
+// Phase 4 — trace d'audit des mutations produit (fire-and-forget : une
+// indisponibilité d'audit_logs ne doit jamais faire échouer la mutation).
+function auditProduct(
+  req: Request,
+  action: 'product.create' | 'product.update' | 'product.delete',
+  product: { id?: number; tenant_id?: number | null; reference?: string; nom?: string }
+): Promise<void> {
+  const user = getAuthUser(req);
+  return writeAuditEvent({
+    tenantId: product.tenant_id ?? user?.tenant_id ?? null,
+    userId: user?.id ?? null,
+    action,
+    entityType: 'product',
+    entityId: product.id ?? null,
+    ipAddress: String(req.ip || ''),
+    userAgent: String(req.headers['user-agent'] || ''),
+    metadata: { reference: product.reference ?? '', nom: product.nom ?? '' },
+  }).catch(() => undefined);
 }
 
 function mountProductCrud(
@@ -59,6 +80,7 @@ function mountProductCrud(
         tenant_id: user?.tenant_id ?? 1,
         created_at: new Date().toISOString(),
       });
+      await auditProduct(req, 'product.create', created);
       res.status(201).json(created);
     } catch (error) {
       respondWithProductError(res, error);
@@ -73,6 +95,7 @@ function mountProductCrud(
         sanitizeCrudPayload(req.body)
       );
       if (!product) return res.status(404).json({ error: 'Élément introuvable' });
+      await auditProduct(req, 'product.update', product);
       res.json(product);
     } catch (error) {
       respondWithProductError(res, error);
@@ -88,6 +111,7 @@ function mountProductCrud(
         productTenantScope(getAuthUser(req))
       );
       if (!product) return res.status(404).json({ error: 'Élément introuvable' });
+      await auditProduct(req, 'product.delete', product);
       res.json({ deleted: true, item: product });
     } catch (error) {
       respondWithProductError(res, error);
