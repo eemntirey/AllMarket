@@ -1,7 +1,8 @@
 import { Router, type Request, type Response } from 'express';
 import type { UserRecord } from '../seedData';
-import { computeDashboardMetrics, filterByTenant, sanitizeCrudPayload } from '../helpers';
+import { filterByTenant, sanitizeCrudPayload } from '../helpers';
 import { writeAuditEvent } from '../repositories/audit.repository';
+import { mountCommerceRoutes } from './commerce.routes';
 import {
   createProduct,
   deleteProduct,
@@ -199,52 +200,10 @@ function updateCrudItem(
   res.json(fullList[index]);
 }
 
-crudRoutes.get('/ventes/summary', async (req, res) => {
-  try {
-    const user = getAuthUser(req);
-    const sales = filterByTenant(
-      state.sales as Array<{
-        id: number;
-        date?: string;
-        created_at?: string;
-        montant_ttc?: number;
-        total?: number;
-        statut?: string;
-      }>,
-      user
-    );
-    const metrics = computeDashboardMetrics({
-      products: await listProductsForUser(user),
-      clients: filterByTenant(state.clients as Array<{ id: number; nom: string; total_achats?: number }>, user),
-      sales,
-      invoices: filterByTenant(state.invoices as Array<{ id: number; statut?: string; montant_ttc?: number; montant_paye?: number }>, user),
-    });
-    res.json({
-      total_ventes: sales.length,
-      chiffre_affaires: metrics.revenue,
-      ventes_jour: metrics.salesToday,
-      ca_jour: metrics.todayRevenue,
-      count: sales.length,
-      total_ttc: metrics.revenue,
-    });
-  } catch (error) {
-    respondWithProductError(res, error);
-  }
-});
-
-crudRoutes.get('/factures/summary', (req, res) => {
-  const invoices = filterByTenant(state.invoices, getAuthUser(req));
-  const unpaid = invoices.filter((invoice) => invoice.statut !== 'payee');
-  res.json({
-    total: invoices.length,
-    impayees: unpaid.length,
-    montant_impaye: unpaid.reduce(
-      (sum, invoice) =>
-        sum + Math.max(0, Number(invoice.montant_ttc || 0) - Number(invoice.montant_paye || 0)),
-      0
-    ),
-  });
-});
+// Phase 2b-3 — ventes, factures et paiements ont leurs propres routes
+// persistées (commerce.routes) : mêmes formes de réponse que mountCrud,
+// écritures MySQL en production. Résumés compris, enregistrés avant /:id.
+mountCommerceRoutes(crudRoutes);
 
 mountProductCrud(crudRoutes, '/produits', 'produits', () => ({
   reference: `PRD-${Date.now().toString().slice(-4)}`,
@@ -270,23 +229,4 @@ mountCrud(crudRoutes, '/clients', 'clients', 'clients', () => ({
   total_achats: 0,
 }));
 mountCrud(crudRoutes, '/fournisseurs', 'fournisseurs', 'fournisseurs', () => ({ tenant_id: 1 }));
-mountCrud(crudRoutes, '/ventes', 'sales', 'ventes', () => ({
-  numero: `VTE-2026-${String(state.sales.length + 1).padStart(3, '0')}`,
-  date: new Date().toISOString(),
-  statut: 'payee',
-  tenant_id: 1,
-}));
-mountCrud(crudRoutes, '/factures', 'invoices', 'factures', () => ({
-  numero: `FAC-2026-${String(state.invoices.length + 1).padStart(3, '0')}`,
-  date_emission: new Date().toISOString(),
-  statut: 'en_attente',
-  montant_paye: 0,
-  tenant_id: 1,
-}));
-mountCrud(crudRoutes, '/paiements', 'payments', 'paiements', () => ({
-  reference: `PAY-2026-${String(state.payments.length + 1).padStart(3, '0')}`,
-  date: new Date().toISOString(),
-  statut: 'confirme',
-  tenant_id: 1,
-}));
 mountCrud(crudRoutes, '/entrepots', 'entrepots', 'entrepots', () => ({ tenant_id: 1 }));

@@ -11,6 +11,7 @@ import { state } from '../state';
 import { requireAnyPermission } from '../middleware/permissions';
 import { listAuditEvents, writeAuditEvent } from '../repositories/audit.repository';
 import { listProducts, listProductsForUser } from '../repositories/product.repository';
+import { listSalesForUser } from '../repositories/commerce.repository';
 import { countOrders } from '../repositories/order.repository';
 import { respondWithProductError } from './product-errors';
 import { respondWithOrderError } from './order-errors';
@@ -442,14 +443,20 @@ adminRoutes.get('/me/papi-settings', (_req, res) => {
   res.json({ enabled: false, mode: 'test', providers: ['mvola', 'orange_money', 'airtel_money'] });
 });
 
-adminRoutes.get('/super-admin/dashboard', requireSuperAdmin, async (_req, res) => {
+adminRoutes.get('/super-admin/dashboard', requireSuperAdmin, async (req, res) => {
   try {
+    const authUser = (req as Request & { authUser?: UserRecord }).authUser;
     res.json({
       tenants: state.tenants.length,
       users: state.users.length,
       products: (await listProducts()).length,
       orders: await countOrders(),
-      revenue: state.sales.reduce((sum, sale) => sum + Number(sale.montant_ttc || 0), 0),
+      // Phase 2b-3 : le chiffre d'affaires est lu sur la source persistée
+      // (MySQL en production) au lieu de l'état mémoire figé sur les seeds.
+      revenue: (await listSalesForUser(authUser)).reduce(
+        (sum, sale) => sum + Number(sale.montant_ttc || 0),
+        0
+      ),
     });
   } catch (error) {
     respondWithOrderError(res, error);

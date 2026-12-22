@@ -12,6 +12,7 @@ import {
   updateOrderPaymentDetails,
 } from '../repositories/order.repository';
 import { listProducts } from '../repositories/product.repository';
+import { confirmOrderPaymentRecord, upsertOrderPayment } from '../repositories/commerce.repository';
 import { state } from '../state';
 import { respondWithOrderError } from './order-errors';
 import { respondWithProductError } from './product-errors';
@@ -214,22 +215,18 @@ publicRoutes.post('/commandes/:ref/papi-payment', async (req, res) => {
       return res.status(404).json({ error: 'Commande introuvable', message: 'Commande introuvable.' });
     }
 
-    let payment = state.payments.find((candidate) => candidate.reference === paymentRef);
-    if (!payment) {
-      payment = {
-        id: nextId(state.payments),
-        reference: paymentRef,
-        facture_reference: updated.reference,
-        client_nom: updated.client_nom,
-        montant: updated.montant_total,
-        mode_paiement: method.toLowerCase(),
-        statut: updated.paiement_statut === 'paye' ? 'confirme' : 'en_attente',
-        date_paiement: new Date().toISOString(),
-        telephone: updated.paiement_telephone,
-        tenant_id: updated.tenant_id ?? 1,
-      };
-      state.payments.unshift(payment);
-    }
+    // Phase 2b-3 : le paiement est persisté (MySQL en production, mémoire
+    // en dev) au lieu de vivre uniquement dans state.payments.
+    await upsertOrderPayment({
+      reference: paymentRef,
+      orderReference: updated.reference,
+      clientNom: updated.client_nom,
+      montant: updated.montant_total,
+      modePaiement: method.toLowerCase(),
+      statut: updated.paiement_statut === 'paye' ? 'confirme' : 'en_attente',
+      telephone: updated.paiement_telephone,
+      tenantId: updated.tenant_id ?? 1,
+    });
 
     res.json({
       reference: updated.reference,
@@ -258,11 +255,7 @@ publicRoutes.post('/commandes/:ref/papi-confirm', async (req, res) => {
     const { order, newlyConfirmed } = result;
     const paidAt = order.paid_at || new Date().toISOString();
     if (order.paiement_reference) {
-      const payment = state.payments.find((candidate) => candidate.reference === order.paiement_reference);
-      if (payment) {
-        payment.statut = 'confirme';
-        payment.date_paiement = paidAt;
-      }
+      await confirmOrderPaymentRecord(order.paiement_reference, paidAt);
     }
     if (newlyConfirmed) {
       state.notifications.unshift({

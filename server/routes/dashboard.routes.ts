@@ -1,8 +1,10 @@
 import { Router, type Request } from 'express';
 import type { UserRecord } from '../seedData';
 import { computeDashboardMetrics, filterByTenant } from '../helpers';
+import { listInvoicesForUser, listSalesForUser } from '../repositories/commerce.repository';
 import { listProductsForUser } from '../repositories/product.repository';
 import { state } from '../state';
+import { respondWithCommerceError } from './commerce-errors';
 import { respondWithProductError } from './product-errors';
 
 export const dashboardRoutes = Router();
@@ -23,21 +25,8 @@ dashboardRoutes.get('/', async (req, res) => {
         state.clients as Array<{ id: number; nom: string; total_achats?: number }>,
         user
       ),
-      sales: filterByTenant(
-        state.sales as Array<{
-          id: number;
-          date?: string;
-          created_at?: string;
-          montant_ttc?: number;
-          total?: number;
-          statut?: string;
-        }>,
-        user
-      ),
-      invoices: filterByTenant(
-        state.invoices as Array<{ id: number; statut?: string; montant_ttc?: number; montant_paye?: number }>,
-        user
-      ),
+      sales: await listSalesForUser(user),
+      invoices: await listInvoicesForUser(user),
     });
     res.json({
       ...metrics,
@@ -56,21 +45,25 @@ dashboardRoutes.get('/', async (req, res) => {
   }
 });
 
-dashboardRoutes.get('/sales-stats', (req, res) => {
-  const sales = filterByTenant(state.sales, getAuthUser(req));
-  const days = Array.from({ length: 7 }, (_, index) => {
-    const date = new Date(Date.now() - (6 - index) * 86400000);
-    const key = date.toISOString().slice(0, 10);
-    const daySales = sales.filter((sale) =>
-      String(sale.date || sale.created_at || '').startsWith(key)
-    );
-    const total = daySales.reduce(
-      (sum, sale) => sum + Number(sale.montant_ttc ?? sale.total ?? 0),
-      0
-    );
-    return { date: key, total, count: daySales.length };
-  });
-  res.json({ stats: days, data: days });
+dashboardRoutes.get('/sales-stats', async (req, res) => {
+  try {
+    const sales = await listSalesForUser(getAuthUser(req));
+    const days = Array.from({ length: 7 }, (_, index) => {
+      const date = new Date(Date.now() - (6 - index) * 86400000);
+      const key = date.toISOString().slice(0, 10);
+      const daySales = sales.filter((sale) =>
+        String(sale.date || sale.created_at || '').startsWith(key)
+      );
+      const total = daySales.reduce(
+        (sum, sale) => sum + Number(sale.montant_ttc ?? sale.total ?? 0),
+        0
+      );
+      return { date: key, total, count: daySales.length };
+    });
+    res.json({ stats: days, data: days });
+  } catch (error) {
+    respondWithCommerceError(res, error);
+  }
 });
 
 dashboardRoutes.get('/top-products', async (req, res) => {

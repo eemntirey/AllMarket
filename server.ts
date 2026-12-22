@@ -20,6 +20,7 @@ import { stocksRoutes } from './server/routes/stocks.routes';
 import { seedAuthenticationData } from './server/repositories/seed.repository';
 import { seedProductsIfEmpty } from './server/repositories/product.repository';
 import { seedOrdersIfEmpty } from './server/repositories/order.repository';
+import { seedCommerceIfEmpty } from './server/repositories/commerce.repository';
 
 export { app };
 
@@ -53,6 +54,9 @@ async function startServer(): Promise<void> {
   await seedAuthenticationData();
   await seedProductsIfEmpty();
   await seedOrdersIfEmpty();
+  // Phase 2b-3 : ventes/factures/paiements — après les produits (FK des
+  // lignes de vente) et après les migrations (colonnes extra/telephone).
+  await seedCommerceIfEmpty();
   const isProduction = process.env.NODE_ENV === 'production';
 
   if (!isProduction) {

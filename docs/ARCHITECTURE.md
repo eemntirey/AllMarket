@@ -11,13 +11,13 @@ fonctionnalité : on consolide.
 | Élément | Statut |
 |---|---|
 | `tsc --noEmit` | ✅ vert |
-| Tests (`npm test`) | ✅ 113 tests (dont l'intégration MySQL) |
+| Tests (`npm test`) | ✅ 116 tests (dont l'intégration MySQL) |
 | Build (`npm run build`) | ✅ vert |
 | CI (`.github/workflows/ci.yml`) | ✅ lint + test + build, **avec service MySQL 8** |
 | Fallback API inconnue | ✅ `401` si non authentifié, `404` si authentifié |
-| MySQL + migrations | ✅ 5 migrations, 23 tables |
+| MySQL + migrations | ✅ 6 migrations, 23 tables |
 | Tests d'intégration avec base | ✅ schéma, repositories, idempotence et concurrence sur le stock |
-| Persistance des données | 🟡 sessions, produits et commandes persistés; autres modules encore en mémoire |
+| Persistance des données | ✅ sessions, produits, commandes, ventes/factures/paiements persistés; autres modules encore en mémoire |
 | Paiements réels (webhooks) | ❌ simulation |
 
 ### Phase 0 — terminée
@@ -68,6 +68,9 @@ Livré en même temps : la persistance MySQL des produits (Phase 2b-1,
   `livraisons`, `livraison_suivis`
 - `004_products_auto_increment.sql` — IDs produits auto-incrémentés
 - `005_order_history.sql` — `paid_at` et `order_status_history`
+- `006_commerce_persistence.sql` — colonnes `extra JSON` sur
+  `sales`/`invoices`/`payments`, `telephone` et `order_reference` sur
+  `payments` (flux PAPI)
 
 **23 tables** au total.
 
@@ -87,12 +90,28 @@ npm run db:migrate   # applique les migrations non appliquées
 npm run db:status    # liste migrations + tables
 ```
 
+### Ventes, factures et paiements (Phase 2b-3)
+
+`commerce.repository.ts` remplace les `mountCrud` de `/ventes`, `/factures`
+et `/paiements` : mêmes formes de réponse, mais écritures MySQL en production
+(mémoire en dev/test, repli identique). Les colonnes inconnues du payload
+(génériques, ex. `commentaire`) sont conservées dans la colonne `extra JSON`
+et réexposées à la lecture. Les aliases `total`/`total_ttc`/`date` et les
+enfants `lignes[]`/`paiements[]` sont regénérés depuis `sale_items` /
+`invoice_payments`. Le flux PAPI (`papi-payment`/`papi-confirm`) persiste ses
+paiements via `upsertOrderPayment`/`confirmOrderPaymentRecord`. Les résumés
+(`/ventes/summary`, `/factures/summary`) et les consommateurs (dashboard,
+IA, chiffre d'affaires super-admin) lisent la même source que les listes.
+`seedCommerceIfEmpty()` seed clients (FK), ventes, factures et paiements.
+
 ### État de la migration
 
 1. **Auth et sessions** — persistées en MySQL (`token_hash` SHA-256).
 2. **Produits** — CRUD tenant-scopé, catalogue public et vues de stock persistés.
 3. **Commandes** — transaction MySQL, idempotence persistante et stock atomique.
-4. **À poursuivre** — clients/fournisseurs, ventes/factures, puis modules RH,
+4. **Ventes/factures/paiements** — CRUD persisté, résumés et consommateurs
+   (dashboard, IA, super-admin) sur la même source, flux PAPI persisté.
+5. **À poursuivre** — clients/fournisseurs, puis modules RH,
    comptabilité, livraisons et documents.
 
 ### Contrat de sérialisation (important)
@@ -149,8 +168,10 @@ npm run build   # vite build
   comptes, audit, desk hors-ligne) — le fallback mémoire permet de tourner
   hors MySQL ; les assertions qui interrogent `audit_logs` sont `skipped`
   si la base est injoignable.
-- Tests d'intégration : `server/migrations.test.ts` et
-  `server/products.repository.test.ts` (produits **et** commandes MySQL) —
+- Tests d'intégration : `server/migrations.test.ts`,
+  `server/products.repository.test.ts` (produits **et** commandes MySQL) et
+  `server/commerce.repository.test.ts` (ventes/factures/paiements MySQL,
+  isolation cross-tenant, flux PAPI) —
   tournent contre une base
   dédiée `allmarket_test`, avec deux garde-fous :
   - le nom de base doit se terminer par `_test`, sinon le test échoue
@@ -180,7 +201,7 @@ services:
 |---|---|---|
 | 0 | Filet de sécurité : fallback `404`, tests de routes, CI | ✅ terminée |
 | 1 | Découpage de `server.ts` en routes/middleware/services | ✅ terminée (`94f0f7c`) |
-| 2 | Persistance MySQL : auth, repositories, modules | 🔄 en cours — sessions, produits (2b-1) et commandes (2b-2) livrés ; restent clients/fournisseurs, ventes/factures et autres modules |
+| 2 | Persistance MySQL : auth, repositories, modules | 🔄 en cours — sessions, produits (2b-1), commandes (2b-2) et ventes/factures/paiements (2b-3) livrés ; restent clients/fournisseurs et autres modules |
 | 3 | Paiements réels : webhooks signés, idempotence, conciliation | ⬜ à faire |
 | 4 | Permission source unique + audit `audit_logs` | ✅ terminée — gardes `role.*`/`user.*`/`permission.*`, comptes `GET/PUT/DELETE /users/:id`, audit `user/product/role`, desk sync appliquée (`phase4.test.ts`) |
 | 5 | Tests d'intégration avec base + CI complète | 🟡 socle fait (base `_test`, CI MySQL, schéma, commande→stock et concurrence) ; restent les scénarios d'intégration des modules suivants |
