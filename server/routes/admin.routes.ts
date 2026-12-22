@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { Router, type Request } from 'express';
 import type { UserRecord } from '../seedData';
 import { ALL_PERMISSIONS } from '../seedData';
+import { PERMISSION_GROUPS } from '../../shared/permissions';
 import { hashPassword, sanitizeUser } from '../helpers';
 import { requireSuperAdmin } from '../middleware/auth';
 import { mountCrud } from './crud.routes';
@@ -9,7 +10,17 @@ import { state } from '../state';
 import { requireAnyPermission } from '../middleware/permissions';
 import { listAuditEvents, writeAuditEvent } from '../repositories/audit.repository';
 import { listProducts, listProductsForUser } from '../repositories/product.repository';
+import { countOrders } from '../repositories/order.repository';
 import { respondWithProductError } from './product-errors';
+import { respondWithOrderError } from './order-errors';
+
+// Libellé de regroupement affiché dans la matrice des rôles : on garde le nom
+// de groupe du catalogue (pluriel) alors que les codes sont au singulier.
+const permissionModuleByCode = new Map<string, string>(
+  (Object.entries(PERMISSION_GROUPS) as Array<[string, string[]]>).flatMap(
+    ([group, codes]) => codes.map((code): [string, string] => [code, group])
+  )
+);
 
 export const adminRoutes = Router();
 
@@ -185,7 +196,7 @@ adminRoutes.get('/permissions', (_req, res) => {
       id: index + 1,
       code,
       name: code,
-      module: code.split('.')[0],
+      module: permissionModuleByCode.get(code) || code.split('.')[0],
     })),
   });
 });
@@ -231,8 +242,11 @@ adminRoutes.post('/users', requireAnyPermission('user.create', 'super_admin.acce
   });
 });
 
-adminRoutes.get('/me/vitrine', (_req, res) => {
-  res.json({ tenant: state.tenants[0], vitrine_active: true });
+adminRoutes.get('/me/vitrine', (req, res) => {
+  const user = (req as Request & { authUser?: UserRecord }).authUser;
+  const tenant =
+    state.tenants.find((item) => String(item.id) === String(user?.tenant_id)) || state.tenants[0];
+  res.json({ tenant, vitrine_active: true });
 });
 
 adminRoutes.get('/me/papi-settings', (_req, res) => {
@@ -245,11 +259,11 @@ adminRoutes.get('/super-admin/dashboard', requireSuperAdmin, async (_req, res) =
       tenants: state.tenants.length,
       users: state.users.length,
       products: (await listProducts()).length,
-      orders: state.orders.length,
+      orders: await countOrders(),
       revenue: state.sales.reduce((sum, sale) => sum + Number(sale.montant_ttc || 0), 0),
     });
   } catch (error) {
-    respondWithProductError(res, error);
+    respondWithOrderError(res, error);
   }
 });
 

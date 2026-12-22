@@ -1,4 +1,4 @@
-import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
+import type { PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { getDatabasePool } from '../database';
 import { filterByTenant } from '../helpers';
 import { initialProducts, type ProductRecord, type UserRecord } from '../seedData';
@@ -58,7 +58,7 @@ const PRODUCT_COLUMNS = new Map<string, string>([
   ['is_active', 'is_active'],
 ]);
 
-export function isMysqlProductsEnabled(): boolean {
+export function isMysqlPersistenceEnabled(): boolean {
   const configured = process.env.PRODUCTS_STORAGE?.trim().toLowerCase();
   if (configured === 'mysql') return true;
   if (configured === 'memory') return false;
@@ -139,14 +139,14 @@ async function queryProducts(tenantId?: number): Promise<ProductRecord[]> {
 }
 
 export async function listProducts(tenantId?: number): Promise<ProductRecord[]> {
-  if (isMysqlProductsEnabled()) return queryProducts(tenantId);
+  if (isMysqlPersistenceEnabled()) return queryProducts(tenantId);
   return tenantId === undefined
     ? state.products
     : state.products.filter((product) => Number(product.tenant_id) === tenantId);
 }
 
 export async function listProductsForUser(user?: UserRecord): Promise<ProductRecord[]> {
-  if (isMysqlProductsEnabled()) {
+  if (isMysqlPersistenceEnabled()) {
     if (user && user.role.toLowerCase() !== 'super_admin' && user.tenant_id != null) {
       return queryProducts(user.tenant_id);
     }
@@ -163,7 +163,7 @@ export async function findProduct(id: string | number, tenantId?: number): Promi
 export async function createProduct(
   product: Omit<Partial<ProductRecord>, 'id'> & { tenant_id: number }
 ): Promise<ProductRecord> {
-  if (!isMysqlProductsEnabled()) {
+  if (!isMysqlPersistenceEnabled()) {
     const id = state.products.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0) + 1;
     const created = { ...product, id } as ProductRecord;
     state.products.unshift(created);
@@ -192,7 +192,7 @@ export async function updateProduct(
   if (!existing) return undefined;
   const values = sqlValues(changes);
 
-  if (!isMysqlProductsEnabled()) {
+  if (!isMysqlPersistenceEnabled()) {
     const index = state.products.findIndex((product) => product.id === existing.id);
     state.products[index] = {
       ...existing,
@@ -219,7 +219,7 @@ export async function deleteProduct(
 ): Promise<ProductRecord | undefined> {
   const existing = await findProduct(id, tenantId);
   if (!existing) return undefined;
-  if (!isMysqlProductsEnabled()) {
+  if (!isMysqlPersistenceEnabled()) {
     const index = state.products.findIndex((product) => product.id === existing.id);
     state.products.splice(index, 1);
     return existing;
@@ -230,6 +230,24 @@ export async function deleteProduct(
     [existing.id, ...(tenantId === undefined ? [] : [tenantId])]
   );
   return existing;
+}
+
+export async function lockProductsByIds(
+  connection: PoolConnection,
+  productIds: number[]
+): Promise<ProductRecord[]> {
+  if (productIds.length === 0) return [];
+  const placeholders = productIds.map(() => '?').join(', ');
+  const [rows] = await connection.query<ProductRow[]>(
+    `SELECT p.*, t.nom AS tenant_nom
+       FROM products p
+       LEFT JOIN tenants t ON t.id = p.tenant_id
+      WHERE p.id IN (${placeholders})
+      ORDER BY p.id
+      FOR UPDATE`,
+    productIds
+  );
+  return rows.map(toProduct);
 }
 
 export async function seedProductsIfEmpty(): Promise<number> {

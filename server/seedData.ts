@@ -1,4 +1,14 @@
 import { hashPassword } from './helpers';
+import { ALL_PERMISSIONS as SHARED_PERMISSIONS, PERMISSION_GROUPS } from '../shared/permissions';
+
+// Catalogue unique des permissions attribuables à un rôle, aligné sur le
+// vocabulaire canonique de shared/permissions.js (module.verbe au singulier),
+// celui qu'utilisent hasPermission et le middleware d'autorisation.
+// '*' et 'super_admin.access' sont des gardes techniques, pas des permissions
+// à cocher dans la matrice des rôles.
+export const ALL_PERMISSIONS: string[] = SHARED_PERMISSIONS.filter(
+  (code) => code !== '*' && code !== 'super_admin.access'
+);
 
 export interface TenantRecord {
   id: number;
@@ -121,47 +131,6 @@ export const initialTenants: TenantRecord[] = [
     papi_enabled: true,
     created_at: daysAgo(290),
   },
-];
-
-export const ALL_PERMISSIONS = [
-  'dashboard.view',
-  'products.view',
-  'products.create',
-  'products.update',
-  'products.delete',
-  'clients.view',
-  'clients.create',
-  'clients.update',
-  'clients.delete',
-  'sales.view',
-  'sales.create',
-  'sales.update',
-  'sales.delete',
-  'inventory.view',
-  'inventory.manage',
-  'suppliers.view',
-  'suppliers.manage',
-  'invoices.view',
-  'invoices.manage',
-  'payments.view',
-  'payments.manage',
-  'delivery.view',
-  'delivery.manage',
-  'hr.view',
-  'hr.manage',
-  'accounting.view',
-  'accounting.manage',
-  'documents.view',
-  'documents.manage',
-  'purchases.view',
-  'purchases.manage',
-  'users.view',
-  'users.manage',
-  'roles.view',
-  'roles.manage',
-  'permissions.view',
-  'ai.view',
-  'settings.manage',
 ];
 
 const DEMO_SEED_PASSWORD_HASH = () => hashPassword(process.env.DEMO_USER_PASSWORD || 'password123');
@@ -849,12 +818,17 @@ export const initialEcritures = [
   { id: 3, date: daysAgo(2), libelle: 'Acompte PAPI MadaImport SA', compte_debit: '512', compte_credit: '411', montant: 1200000, reference: 'PAY-2026-003', journal: 'TR', tenant_id: 1 },
 ];
 
+// Les rôles n'utilisent que des codes explicites du catalogue : pas de motif
+// `module.*`, que hasPermission ne saurait pas interpréter.
+const permissionsFor = (...groups: string[]): string[] =>
+  groups.flatMap((name) => (PERMISSION_GROUPS as Record<string, string[]>)[name] || []);
+
 export const initialRoles = [
   { id: 1, name: 'admin', label: 'Administrateur', description: 'Accès complet à l’espace entreprise', permissions: ['*'], tenant_id: 1 },
-  { id: 2, name: 'manager', label: 'Gestionnaire', description: 'Gestion commerciale, stocks et factures', permissions: ['dashboard.view', 'products.*', 'clients.*', 'sales.*', 'inventory.*', 'invoices.*'], tenant_id: 1 },
-  { id: 3, name: 'sales', label: 'Commercial', description: 'Ventes, clients et devis', permissions: ['dashboard.view', 'products.view', 'clients.*', 'sales.*'], tenant_id: 1 },
-  { id: 4, name: 'stock', label: 'Magasinier', description: 'Produits, entrepôts et livraisons', permissions: ['dashboard.view', 'products.view', 'inventory.*', 'delivery.*'], tenant_id: 1 },
-  { id: 5, name: 'accountant', label: 'Comptable', description: 'Factures, paiements et comptabilité', permissions: ['dashboard.view', 'invoices.*', 'payments.*', 'accounting.*'], tenant_id: 1 },
+  { id: 2, name: 'manager', label: 'Gestionnaire', description: 'Gestion commerciale, stocks et factures', permissions: ['dashboard.view', ...permissionsFor('products', 'clients', 'sales', 'stocks', 'invoices')], tenant_id: 1 },
+  { id: 3, name: 'sales', label: 'Commercial', description: 'Ventes, clients et devis', permissions: ['dashboard.view', 'product.view', ...permissionsFor('clients', 'sales')], tenant_id: 1 },
+  { id: 4, name: 'stock', label: 'Magasinier', description: 'Produits, entrepôts et livraisons', permissions: ['dashboard.view', 'product.view', ...permissionsFor('stocks', 'delivery')], tenant_id: 1 },
+  { id: 5, name: 'accountant', label: 'Comptable', description: 'Factures, paiements et comptabilité', permissions: ['dashboard.view', ...permissionsFor('invoices', 'payments', 'accounting')], tenant_id: 1 },
 ];
 
 export const initialNotifications = [

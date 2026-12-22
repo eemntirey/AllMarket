@@ -208,10 +208,11 @@ crudRoutes.get('/ventes/summary', async (req, res) => {
   }
 });
 
-crudRoutes.get('/factures/summary', (_req, res) => {
-  const unpaid = state.invoices.filter((invoice) => invoice.statut !== 'payee');
+crudRoutes.get('/factures/summary', (req, res) => {
+  const invoices = filterByTenant(state.invoices, getAuthUser(req));
+  const unpaid = invoices.filter((invoice) => invoice.statut !== 'payee');
   res.json({
-    total: state.invoices.length,
+    total: invoices.length,
     impayees: unpaid.length,
     montant_impaye: unpaid.reduce(
       (sum, invoice) =>

@@ -11,13 +11,13 @@ fonctionnalité : on consolide.
 | Élément | Statut |
 |---|---|
 | `tsc --noEmit` | ✅ vert |
-| Tests (`npm test`) | ✅ 26/26 |
+| Tests (`npm test`) | ✅ 107 tests (dont l'intégration MySQL) |
 | Build (`npm run build`) | ✅ vert |
 | CI (`.github/workflows/ci.yml`) | ✅ lint + test + build, **avec service MySQL 8** |
 | Fallback API inconnue | ✅ `401` si non authentifié, `404` si authentifié |
-| MySQL + migrations | ✅ 3 migrations, 22 tables |
-| Tests d'intégration avec base | ✅ 6 tests sur `allmarket_test` (schéma, idempotence, contraintes) |
-| Persistance des données | ❌ `state` toujours en mémoire |
+| MySQL + migrations | ✅ 5 migrations, 23 tables |
+| Tests d'intégration avec base | ✅ schéma, repositories, idempotence et concurrence sur le stock |
+| Persistance des données | 🟡 sessions, produits et commandes persistés; autres modules encore en mémoire |
 | Paiements réels (webhooks) | ❌ simulation |
 
 ### Phase 0 — terminée
@@ -66,8 +66,20 @@ Livré en même temps : la persistance MySQL des produits (Phase 2b-1,
   `invoices`, `invoice_payments`, `payments`
 - `003_logistics.sql` — `entrepots`, `livreurs`, `vehicules`, `itineraires`,
   `livraisons`, `livraison_suivis`
+- `004_products_auto_increment.sql` — IDs produits auto-incrémentés
+- `005_order_history.sql` — `paid_at` et `order_status_history`
 
-**22 tables** au total.
+**23 tables** au total.
+
+### Commandes (Phase 2b-2)
+
+Le repository `order.repository.ts` écrit les commandes et leurs lignes dans une
+transaction MySQL. Il verrouille les produits, valide et décrémente le stock
+dans la même transaction, recalcule les prix depuis le catalogue serveur et
+annule toute la transaction si le stock est insuffisant. La clé
+`idempotency_key` reste unique en base et le rejeu retourne la commande existante.
+Les références `CMD-*` dérivent de l'ID auto-incrémenté; l'historique et les
+changements de statut de paiement sont persistés.
 
 Commandes :
 ```
@@ -75,17 +87,13 @@ npm run db:migrate   # applique les migrations non appliquées
 npm run db:status    # liste migrations + tables
 ```
 
-### Ordre de bascule recommandé
+### État de la migration
 
-1. **Auth → MySQL** : tables `users` / `sessions` déjà prêtes. Remplacer le
-   `Map` de sessions par la table `sessions` (`token_hash` = hash du jeton).
-   Gain immédiat : invalidation, audit, multi-instance.
-2. **CRUD générique → repositories** : `mountCrud(basePath, collectionKey, …)`
-   accepte un `repository` en paramètre. `createCrudRepository(table)` génère
-   les requêtes SQL.
-3. **Commerce** : tables `002` déjà créées.
-4. **Modules restants** : une migration par module, dans l'ordre
-   livraisons → RH → comptabilité → documents.
+1. **Auth et sessions** — persistées en MySQL (`token_hash` SHA-256).
+2. **Produits** — CRUD tenant-scopé, catalogue public et vues de stock persistés.
+3. **Commandes** — transaction MySQL, idempotence persistante et stock atomique.
+4. **À poursuivre** — clients/fournisseurs, ventes/factures, puis modules RH,
+   comptabilité, livraisons et documents.
 
 ### Contrat de sérialisation (important)
 
@@ -94,6 +102,8 @@ Les seeds et le frontend utilisent des **alias** qui ne sont pas stockés en bas
 
 | Table | Colonnes stockées | Alias à regénérer côté API |
 |---|---|---|
+| `orders` | `total_ht`, `total_ttc`, `paid_at` | `lignes[]`/`items[]` et `historique[]` = jointures `order_items`/`order_status_history` |
+| `order_items` | `product_id`, `montant_total` | `produit_id`, `total`, tenant du produit joint |
 | `sales` | `montant_ht`, `tva`, `montant_ttc` | `total`, `total_ttc` = `montant_ttc` ; `lignes` = joints `sale_items` |
 | `invoices` | `montant_ht`, `tva`, `montant_ttc`, `montant_paye` | `total_ttc` = `montant_ttc` ; `paiements` = joints `invoice_payments` |
 | `payments` | `invoice_id` | `facture_numero` (joint `invoices.numero`) |
@@ -133,12 +143,14 @@ npm run build   # vite build
 - Tests unitaires : `server/helpers.test.ts` (fonctions pures).
 - Tests de routes : `server/app.test.ts` (supertest, sur l'app réelle) —
   ne nécessitent pas MySQL.
-- Tests d'intégration : `server/migrations.test.ts` — tournent contre une base
+- Tests d'intégration : `server/migrations.test.ts` et `server/products.repository.test.ts` — tournent contre une base
   dédiée `allmarket_test`, avec deux garde-fous :
   - le nom de base doit se terminer par `_test`, sinon le test échoue
     (jamais de troncature sur la base de dev) ;
   - si MySQL est injoignable, les tests sont `skipped` au lieu d'échouer,
     donc `npm test` reste vert hors ligne.
+  - les tests couvrent le rejeu après reconnexion, les statuts persistants et
+    deux commandes concurrentes essayant de réserver le même stock.
 
 ### CI
 
@@ -160,10 +172,10 @@ services:
 |---|---|---|
 | 0 | Filet de sécurité : fallback `404`, tests de routes, CI | ✅ terminée |
 | 1 | Découpage de `server.ts` en routes/middleware/services | ✅ terminée (`94f0f7c`) |
-| 2 | Persistance MySQL : auth, repositories, modules | 🔄 en cours — produits (2b-1) livrés ; reste : auth complète, commandes (2b-2), ventes/factures |
+| 2 | Persistance MySQL : auth, repositories, modules | 🔄 en cours — sessions, produits (2b-1) et commandes (2b-2) livrés ; restent clients/fournisseurs, ventes/factures et autres modules |
 | 3 | Paiements réels : webhooks signés, idempotence, conciliation | ⬜ à faire |
 | 4 | Permission source unique + audit `audit_logs` | ⬜ à faire |
-| 5 | Tests d'intégration avec base + CI complète | 🟡 socle fait (base `_test`, CI MySQL, schéma) + tests métier API (`server/business.test.ts`) ; restent : commande→stock→audit, concurrence sur le dernier stock |
+| 5 | Tests d'intégration avec base + CI complète | 🟡 socle fait (base `_test`, CI MySQL, schéma, commande→stock et concurrence) ; restent les scénarios d'intégration des modules suivants |
 | 6 | Production : SSL, logs, sauvegardes, secrets | ⬜ à faire |
 
 **Phase 3 dépend de la 2** : un paiement sans base persistante ne peut pas être

@@ -19,6 +19,7 @@ import { aiRoutes } from './server/routes/ai.routes';
 import { stocksRoutes } from './server/routes/stocks.routes';
 import { seedAuthenticationData } from './server/repositories/seed.repository';
 import { seedProductsIfEmpty } from './server/repositories/product.repository';
+import { seedOrdersIfEmpty } from './server/repositories/order.repository';
 
 export { app };
 
@@ -29,10 +30,12 @@ api.use('/auth', authRoutes);
 api.use('/public', publicRoutes);
 api.use(requireAuth);
 api.use('/dashboard', dashboardRoutes);
+// Les routes admin explicites (ex. GET /entrepots/stocks) doivent être montées
+// avant le CRUD générique, sinon /entrepots/:id les capture.
+api.use(adminRoutes);
 api.use(crudRoutes);
 api.use(deliveryRoutes);
 api.use(businessRoutes);
-api.use(adminRoutes);
 api.use('/ai', aiRoutes);
 api.use('/stocks', stocksRoutes);
 api.use((_req, res) => {
@@ -49,6 +52,7 @@ async function startServer(): Promise<void> {
   await checkDatabaseConnection();
   await seedAuthenticationData();
   await seedProductsIfEmpty();
+  await seedOrdersIfEmpty();
   const isProduction = process.env.NODE_ENV === 'production';
 
   if (!isProduction) {
